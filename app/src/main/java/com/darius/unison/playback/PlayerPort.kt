@@ -4,7 +4,6 @@ import com.darius.unison.model.LocalPlaybackInhibitionReason
 import com.darius.unison.model.LocalPlaybackParticipation
 import com.darius.unison.model.QueueItemId
 import com.darius.unison.model.TrackDescriptor
-import java.io.File
 import kotlinx.coroutines.flow.StateFlow
 
 enum class PlaybackActivityState {
@@ -103,7 +102,7 @@ data class PlayerState(
 data class LocalPlayableItem(
     val queueItemId: QueueItemId,
     val track: TrackDescriptor,
-    val file: File,
+    val uri: String,
 )
 
 interface PlayerPort {

@@ -41,10 +41,7 @@ internal suspend fun withMedia3Adapter(block: suspend (Media3Fixture) -> Unit) {
     }
 }
 
-internal class Media3Fixture(
-    private val context: Context,
-    val adapter: Media3PlayerAdapter,
-) {
+internal class Media3Fixture(private val context: Context, val adapter: Media3PlayerAdapter) {
     val files = mutableListOf<File>()
     private var trackOrdinal = 1
 
@@ -64,7 +61,7 @@ internal class Media3Fixture(
                     title = name,
                     originalFileName = file.name,
                 ),
-            file = file,
+            uri = file.toURI().toString(),
         )
     }
 
