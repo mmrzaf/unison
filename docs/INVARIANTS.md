@@ -34,13 +34,34 @@ protocol code should preserve them or explicitly change the product contract.
 - A remote envelope may affect replay state, peer liveness, or room state only while the exact
   `ControlConnection` that decoded it remains authoritative for that peer.
 
-## Media readiness
+## Media readiness and local sources
 
 6. READY means verified media exists for every listener required for synchronized playback.
-7. A phone may execute playback only when its own exact file is locally verified.
+7. A phone may execute playback only when its own verified source is locally available.
 8. Prepare and Play are separate intents: preparing media does not secretly mutate canonical playback.
 9. Repeating Prepare for the same queue item is idempotent.
 10. Repeated desired state while media is unavailable causes no repeated Media3 mutation storm.
+
+## Local sources
+
+- Every track has exactly one explicit source: a managed app-owned file or a linked local document
+  `(uri, grantUri, size, lastModified, persisted grant)`. There is no source fallback chain and no
+  silent copy-on-read.
+- Only local, non-virtual, seekable, persistable documents chosen through Unison's picker, folder
+  tree or M3U folder link. Share-intent and received tracks stay managed copies; ambiguous or
+  non-persistable imports fail closed to a managed copy.
+- Linked sources are validated by size and modification time before playback or upload. A changed or
+  missing linked source is surfaced for re-pick (same content hash only) or remove; validation never
+  silently deletes the track or copies another source.
+- Persisted grants are tracked by a ledger and hard-capped below the platform limit. Shared tree
+  grants are released only when the final linked reference is removed, and temporary linked grants
+  are released when the source expires. Startup reconciliation preserves only grants referenced by
+  active linked tracks.
+- Local data baseline 1.3.0 resets 1.2.0 library, playlist and managed-file state. Source, deletion
+  and verification transitions are atomic per track.
+- Imports, playlists and queue additions deduplicate by trackId and report skipped counts. Folder and
+  oversized queue additions offer All / First N / Random N; Random N selects across the full source
+  and shuffles insertion order with a seeded RNG.
 
 ## Transfer
 
@@ -54,8 +75,9 @@ protocol code should preserve them or explicitly change the product contract.
 18. A file becomes complete/READY only after final SHA-256 verification and atomic commit.
 19. Transfer progress, completion, and failure may affect current room state only while they belong to
     the active session generation at the actual mutation boundary.
-20. An upload streams only from a managed file whose verified readability was resolved first and whose
-    exact final path was then leased atomically against deletion.
+20. An upload streams only from a resolved source descriptor: a linked document whose size
+    and modification time still match, or a managed file whose verified readability was resolved
+    first and whose exact final path was leased atomically against deletion.
 21. Logical managed-file deletion either removes bytes immediately or creates a durable pending-delete
     obligation that completes when the final lease is released.
 22. Publication of a legitimate managed reference blocks deletion without blocking corruption repair or
@@ -67,7 +89,8 @@ protocol code should preserve them or explicitly change the product contract.
 
 ## Playback and synchronization
 
-24. `PlayerExecutor` is the only Media3 mutation authority.
+24. `PlayerExecutor` is the only Media3 mutation authority; the playback director owns player-facing
+    source resolution and queue refresh without writing canonical room state.
 25. Wrong item/play-state/revision is repaired before position drift.
 26. Unexecutable canonical media is waited on, not repeatedly forced into Media3.
 27. Long scheduled commands re-evaluate changing clock mapping before execution.

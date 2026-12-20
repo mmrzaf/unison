@@ -58,9 +58,10 @@ Never claim an exact-artifact test using a debug, local, or different release bu
 ## Physical-device qualification
 
 The detailed scenario catalog lives in
-[`PHYSICAL_DEVICE_QUALIFICATION.md`](PHYSICAL_DEVICE_QUALIFICATION.md). For 1.2.0 the maintainer
-qualifies on emulators only; the release evidence must say exactly that, and must not claim that
-hotspot, real-LAN, VPN, or Bluetooth paths were exercised on physical hardware.
+[`PHYSICAL_DEVICE_QUALIFICATION.md`](PHYSICAL_DEVICE_QUALIFICATION.md). For 1.2.0 the maintainer qualified on emulators only. The 1.3.0 candidate additionally requires
+physical-provider checks for linked-file re-pick/remove and the API 30/33/36 emulator matrix; release
+evidence must state exactly what was exercised and must not claim that hotspot, real-LAN, VPN, or
+Bluetooth paths were tested on physical hardware unless they were.
 
 It remains the reference for
 manual device testing and investigation.
@@ -77,11 +78,14 @@ A release is blocked by a known issue that can cause security compromise, media 
 canonical-state mutation, unbounded actor/lifecycle failure, or a violation of the 1.2 protocol/storage
 contract.
 
-For the 1.2 line:
+For the 1.3 line:
 
 - wire protocol remains Protocol 1;
 - Room database schema remains schema 1 and local-data format remains v1;
-- 1.2.0 is the local-data v1 baseline; later 1.2.x releases must keep its data unchanged;
+- 1.3.0 is a fresh local-data v1 baseline that clears 1.2.0 library, playlist and managed-audio state;
+  later 1.3.x releases must keep its data unchanged;
+- linked sources have one explicit source, validate by size/modification time before use, never
+  silently copy on read, and release persisted grants on removal/expiry;
 - local transfer policy/access denial must be bounded and visible rather than entering an automatic
   retry storm;
 - a blocked current/pending successor must not remain presented as `Preparing` after preparation has

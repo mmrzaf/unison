@@ -13,33 +13,23 @@ changelog rather than remaining as future roadmap work.
 - record the accepted limitation that hotspot, real-LAN, VPN, and Bluetooth paths are qualified on
   emulators only.
 
-After 1.2.0, in order of value: qualify the radio paths on physical devices; move the player-facing
-flows (rejoin, synchronization, queue refresh) into a playback director so the room actor can become
-non-suspending (see ADR-007 for why this is not needed for stability today); then a `:core` JVM
-module and a `RoomSession` decomposition.
+After 1.2.0, in order of value: qualify the radio paths on physical devices; the 1.3.0 line adds the
+playback director and descriptor-based source abstraction; the next structural step is the `:core`
+JVM module and `RoomSession` decomposition (see ADR-007 and ADR-008).
 
-## 1.3.0
+## 1.3.0 stabilization
 
-1.3.0 is a fresh local-data baseline. Schema history resets for the explicit-source model: upgrading
-from 1.2.0 clears the local library, playlists and managed audio. Wire protocol remains Protocol 1.
+1.3.0 is a fresh local-data baseline for the explicit-source model (see
+[ADR-008](decisions/ADR-008-linked-local-sources.md)). Upgrading from 1.2.0 clears the local library,
+playlists and managed audio; wire protocol remains Protocol 1. The feature set is implemented and
+recorded in the changelog.
 
-- Fix the correctness foundation before feature work: actor and session provenance, atomic media
-  source ownership/deletion, storage verification races, network EOF/address/admission lifecycle,
-  canonical command bookkeeping, snapshot recovery, synchronization confirmation, retry deadlines,
-  probe demand scoping and bounded transfer bookkeeping.
-- Move player-facing flows into a playback director and introduce one descriptor-based source
-  abstraction for managed files and linked local documents.
-- Link local music in place. Local, seekable, persistable documents chosen through Unison's picker,
-  folder tree or M3U folder qualify, including temporary/room-only picks. Share-intent and received
-  tracks stay managed copies. Each track has exactly one explicit source with no fallback chain and
-  no silent copy-on-read; use is verified by size and modification time, changed/missing files offer
-  re-pick (same content hash only) or remove, and persisted grants have a hard cap below the platform
-  limit.
-- Unify import/destination behavior, dedupe by trackId with skipped counts, add recursive folder
-  import, and offer All / First N / Random N selection for folder and oversized queue additions.
-  Random N selects across the full source and shuffles order with a seeded RNG.
-- Finish UI/diagnostics/accessibility polish and physical-device qualification for API 30/33/36
-  including router Wi-Fi, LocalOnlyHotspot, VPN and Bluetooth paths.
+Remaining work is qualification, not new scope:
+
+- qualify linked-source re-pick/remove flows on a physical provider and across process death;
+- run the API 30/33/36 emulator matrix and physical-device qualification, including router Wi-Fi,
+  LocalOnlyHotspot, VPN and Bluetooth paths;
+- record candidate results in `docs/release-evidence/1.3.0.md`.
 
 ## After 1.3
 
