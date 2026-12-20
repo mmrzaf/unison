@@ -33,7 +33,9 @@ class UnisonApplication : Application(), Configuration.Provider {
         val appContainer = container
         appScope.launch {
             try {
-                appContainer.persistedUriPermissions.releaseAllUnused()
+                appContainer.persistedUriPermissions.releaseAllUnused(
+                    keepUris = appContainer.trackRepository.linkedGrantUris()
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

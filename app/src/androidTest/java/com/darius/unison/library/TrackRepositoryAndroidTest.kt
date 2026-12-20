@@ -8,6 +8,7 @@ import com.darius.unison.app.AndroidMonotonicClock
 import com.darius.unison.model.RetentionPolicy
 import com.darius.unison.model.TrackId
 import com.darius.unison.storage.ManagedFileStore
+import com.darius.unison.storage.TRACK_SOURCE_MANAGED
 import com.darius.unison.storage.UnisonDatabase
 import com.darius.unison.util.DiagnosticLog
 import java.io.File
@@ -40,9 +41,7 @@ class TrackRepositoryAndroidTest {
             context.contentResolver.getType(TestAudioContentProvider.uri("fixture-probe")),
         )
         root =
-            File(context.filesDir, "track-repository-test-${UUID.randomUUID()}").apply {
-                mkdirs()
-            }
+            File(context.filesDir, "track-repository-test-${UUID.randomUUID()}").apply { mkdirs() }
         database =
             Room.inMemoryDatabaseBuilder(context, UnisonDatabase::class.java)
                 .allowMainThreadQueries()
@@ -76,8 +75,26 @@ class TrackRepositoryAndroidTest {
         assertEquals(entity?.createdAt, entity?.recentSortAt)
         val sources = database.trackSourceDao().getForTrack(descriptor.trackId.value)
         assertEquals(1, sources.size)
+        assertEquals(TRACK_SOURCE_MANAGED, sources.single().sourceType)
+        assertNull(sources.single().grantUri)
         assertEquals(RetentionPolicy.KEEP_IN_LIBRARY.name, sources.single().retentionPolicy)
         assertTrue(fileStore.hasVerified(descriptor.trackId, descriptor.sizeBytes))
+    }
+
+    @Test
+    fun duplicateImportKeepsTheExistingValidSource() = runBlocking {
+        val repository = repositoryWithAvailableBytes(128L * 1024L * 1024L)
+        val uri = TestAudioContentProvider.uri("duplicate-import")
+
+        val first = repository.importUriWithStatus(uri, RetentionPolicy.KEEP_IN_LIBRARY)
+        val second = repository.importUriWithStatus(uri, RetentionPolicy.TEMPORARY_24_HOURS)
+
+        assertEquals(first.descriptor.trackId, second.descriptor.trackId)
+        assertTrue(first.created)
+        assertFalse(second.created)
+        val sources = database.trackSourceDao().getForTrack(first.descriptor.trackId.value)
+        assertEquals(1, sources.size)
+        assertEquals(RetentionPolicy.KEEP_IN_LIBRARY.name, sources.single().retentionPolicy)
     }
 
     @Test

@@ -8,16 +8,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Unison copies imported audio into app-owned storage, so SAF grants are operation-scoped. This
- * manager reference-counts concurrent readers and releases the persisted grant after the final
- * reader completes. At startup it releases any grant left behind by an import that the process did
- * not survive.
+ * Tracks SAF grants used during one operation and releases orphaned grants at startup. Linked
+ * sources keep their grant while a library row references it; operation-scoped folder scans only
+ * keep the grant when they publish at least one linked source.
  */
 class PersistedUriPermissionManager(
     private val resolver: ContentResolver,
-    private val ledger: UriPermissionLedger = UriPermissionLedger(),
+    val ledger: UriPermissionLedger = UriPermissionLedger(),
 ) {
-    suspend fun <T> withTemporaryReadPermission(uri: Uri, block: suspend () -> T): T {
+    suspend fun <T> withTemporaryReadPermission(
+        uri: Uri,
+        keep: suspend (String) -> Boolean = { false },
+        block: suspend () -> T,
+    ): T {
         val key = uri.toString()
         val firstOwner = ledger.acquire(key)
         if (firstOwner) {
@@ -30,21 +33,45 @@ class PersistedUriPermissionManager(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } finally {
-            if (ledger.release(key)) releaseReadPermission(uri)
+            if (ledger.release(key) && !keep(key)) releaseReadPermission(uri)
         }
     }
 
-    suspend fun releaseAllUnused() =
+    fun persistReadPermission(uri: Uri): Boolean {
+        val key = uri.toString()
+        if (
+            resolver.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() == key }
+        ) {
+            return true
+        }
+        return runCatching {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                true
+            }
+            .getOrDefault(false)
+    }
+
+    suspend fun releaseIfUnused(uri: Uri, keepUris: Set<String>) {
+        val key = uri.toString()
+        if (key in keepUris || ledger.isActive(key)) return
+        releaseReadPermission(uri)
+    }
+
+    suspend fun releaseAllUnused(keepUris: Set<String> = emptySet()) =
         withContext(Dispatchers.IO) {
             resolver.persistedUriPermissions
                 .asSequence()
-                .filter { it.isReadPermission && !ledger.isActive(it.uri.toString()) }
+                .filter {
+                    it.isReadPermission &&
+                        !ledger.isActive(it.uri.toString()) &&
+                        it.uri.toString() !in keepUris
+                }
                 .map { it.uri }
                 .toList()
                 .forEach(::releaseReadPermission)
         }
 
-    private fun releaseReadPermission(uri: Uri) {
+    fun releaseReadPermission(uri: Uri) {
         runCatching {
             resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

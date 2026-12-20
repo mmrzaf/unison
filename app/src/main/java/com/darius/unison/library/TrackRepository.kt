@@ -2,10 +2,15 @@ package com.darius.unison.library
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
+import androidx.core.net.toUri
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
@@ -14,9 +19,13 @@ import androidx.room.withTransaction
 import com.darius.unison.model.RetentionPolicy
 import com.darius.unison.model.TrackDescriptor
 import com.darius.unison.model.TrackId
+import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.room.port.TrackStore
+import com.darius.unison.room.port.UploadSource
 import com.darius.unison.storage.ManagedFileLeaseReason
 import com.darius.unison.storage.ManagedFileStore
+import com.darius.unison.storage.TRACK_SOURCE_LINKED
+import com.darius.unison.storage.TRACK_SOURCE_MANAGED
 import com.darius.unison.storage.TrackEntity
 import com.darius.unison.storage.TrackSourceEntity
 import com.darius.unison.storage.TrackSourceMutationGate
@@ -25,6 +34,8 @@ import com.darius.unison.util.AudioMimePolicy
 import com.darius.unison.util.DiagnosticCategory
 import com.darius.unison.util.DiagnosticLog
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +56,8 @@ enum class LibrarySort {
     ALBUM,
 }
 
+data class ImportedTrack(val descriptor: TrackDescriptor, val created: Boolean)
+
 class TrackRepository
 internal constructor(
     private val context: Context,
@@ -53,6 +66,7 @@ internal constructor(
     private val log: DiagnosticLog,
     availableStorageBytes: (() -> Long)? = null,
     private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
+    private val grantLedger: UriPermissionLedger = UriPermissionLedger(),
 ) : TrackStore {
     private val importStorageGate =
         ImportStorageGate(
@@ -132,6 +146,11 @@ internal constructor(
             )
         }
 
+    val linkedTrackIds: Flow<Set<TrackId>> =
+        database.trackSourceDao().observeLinkedTrackIds().map { ids ->
+            ids.mapTo(linkedSetOf(), ::TrackId)
+        }
+
     suspend fun get(trackId: TrackId): TrackDescriptor? =
         database.trackDao().get(trackId.value)?.toDescriptor()
 
@@ -161,9 +180,164 @@ internal constructor(
 
     override suspend fun hasVerifiedSource(trackId: TrackId): Boolean =
         withContext(Dispatchers.IO) {
+            val linked = database.trackSourceDao().linkedSourceForTrack(trackId.value)
+            if (linked != null) return@withContext isLinkedSourceValid(linked)
             val expectedSize = database.trackDao().get(trackId.value)?.sizeBytes
             verifiedManagedFile(trackId, expectedSize) != null
         }
+
+    override suspend fun requirePlaybackSource(trackId: TrackId): PlaybackSource? =
+        withContext(Dispatchers.IO) {
+            val linked = database.trackSourceDao().linkedSourceForTrack(trackId.value)
+            if (linked != null) {
+                if (!isLinkedSourceValid(linked)) return@withContext null
+                val uri = linked.uri?.let(Uri::parse) ?: return@withContext null
+                val size = linked.documentSizeBytes ?: return@withContext null
+                return@withContext PlaybackSource(uri.toString(), size)
+            }
+            requireReadableFile(trackId)?.let { file ->
+                PlaybackSource(Uri.fromFile(file).toString(), file.length())
+            }
+        }
+
+    override suspend fun openUploadSource(
+        trackId: TrackId,
+        reason: ManagedFileLeaseReason,
+    ): UploadSource? =
+        withContext(Dispatchers.IO) {
+            val linked = database.trackSourceDao().linkedSourceForTrack(trackId.value)
+            if (linked != null) {
+                if (!isLinkedSourceValid(linked)) return@withContext null
+                val uri = linked.uri?.let(Uri::parse) ?: return@withContext null
+                val size = linked.documentSizeBytes ?: return@withContext null
+                return@withContext object : UploadSource {
+                    override val sizeBytes: Long = size
+
+                    override fun openInputStream(offset: Long): InputStream {
+                        val input =
+                            context.contentResolver.openInputStream(uri)
+                                ?: error("Linked document is unavailable")
+                        if (offset > 0L) skipFully(input, offset)
+                        return input
+                    }
+
+                    override fun close() = Unit
+                }
+            }
+            val leased = requireReadableFileWithLease(trackId, reason) ?: return@withContext null
+            object : UploadSource {
+                override val sizeBytes: Long = leased.file.length()
+
+                override fun openInputStream(offset: Long): InputStream =
+                    FileInputStream(leased.file).also { it.channel.position(offset) }
+
+                override fun close() = leased.lease.close()
+            }
+        }
+
+    suspend fun linkedGrantUris(): Set<String> = database.trackSourceDao().linkedGrantUris().toSet()
+
+    /**
+     * Returns linked tracks whose document is missing or no longer matches its recorded identity.
+     */
+    suspend fun validateLinkedSources(): Set<TrackId> =
+        withContext(Dispatchers.IO) {
+            database
+                .trackSourceDao()
+                .linkedSources()
+                .filterNot { source -> isLinkedSourceValid(source) }
+                .mapTo(linkedSetOf()) { source -> TrackId(source.trackId) }
+        }
+
+    suspend fun sourceIsAvailable(trackId: TrackId): Boolean = hasVerifiedSource(trackId)
+
+    /**
+     * Replaces a linked document after the user picks the same bytes from a new URI. The content
+     * hash must still match the track id; a different file is rejected instead of becoming a second
+     * source.
+     */
+    suspend fun repickLinkedSource(trackId: TrackId, uri: Uri): TrackDescriptor =
+        withContext(Dispatchers.IO) {
+            val source =
+                database.trackSourceDao().linkedSourceForTrack(trackId.value)
+                    ?: error("Only linked songs can be located again")
+            val entity =
+                database.trackDao().get(trackId.value)
+                    ?: error("This song is no longer in the library")
+            val link =
+                prepareLinkedBase(uri) ?: error("Choose a local audio file that can stay linked")
+            try {
+                if (link.trackId != trackId || link.sizeBytes != entity.sizeBytes) {
+                    error("Choose the same audio file to restore this song")
+                }
+                registerLinkedDocument(
+                    descriptor = entity.toDescriptor(),
+                    uri = link.uri,
+                    grantUri = link.grantUri,
+                    sizeBytes = link.sizeBytes,
+                    lastModified = link.lastModified,
+                    retentionPolicy =
+                        retentionPolicyOrNull(source.retentionPolicy)
+                            ?: RetentionPolicy.KEEP_IN_LIBRARY,
+                )
+                entity.toDescriptor()
+            } finally {
+                finishGrantReference(link.grantUri.toString())
+            }
+        }
+
+    /** Copies a linked document into app-owned storage, replacing its linked source. */
+    suspend fun copyLinkedToManaged(trackId: TrackId): TrackDescriptor =
+        withContext(Dispatchers.IO) {
+            val linked =
+                database.trackSourceDao().linkedSourceForTrack(trackId.value)
+                    ?: error("This song is not linked to a local file")
+            if (!isLinkedSourceValid(linked)) error("The linked file has moved or changed")
+            val entity =
+                database.trackDao().get(trackId.value)
+                    ?: error("This song is no longer in the library")
+            val uri = linked.uri?.let(Uri::parse) ?: error("The linked file is unavailable")
+            val result =
+                copyWithStorageBudget(context.contentResolver, uri) { input, copyLimit ->
+                    fileStore.copyAndHashWithLease(
+                        input = input,
+                        maxBytes = copyLimit,
+                        reason = ManagedFileLeaseReason.REFERENCE_PUBLICATION,
+                    )
+                } ?: error("Unable to open the linked file")
+            try {
+                if (result.trackId != trackId || result.sizeBytes != entity.sizeBytes) {
+                    error("The linked file changed while it was being copied")
+                }
+                val descriptor = entity.toDescriptor()
+                registerManagedFile(descriptor, RetentionPolicy.KEEP_IN_LIBRARY)
+                descriptor
+            } finally {
+                result.lease.close()
+            }
+        }
+
+    /** Removes a song from the library, releasing its linked grant when it is no longer used. */
+    suspend fun removeTrack(trackId: TrackId) {
+        withContext(Dispatchers.IO) {
+            sourceMutations.withTrack(trackId) {
+                var deleteManagedBytes = false
+                val grantsToRelease = mutableListOf<String?>()
+                database.withTransaction {
+                    val sourceDao = database.trackSourceDao()
+                    val sources = sourceDao.getForTrack(trackId.value)
+                    deleteManagedBytes = sources.any { it.sourceType == TRACK_SOURCE_MANAGED }
+                    sources
+                        .filter { it.sourceType == TRACK_SOURCE_LINKED }
+                        .mapTo(grantsToRelease) { it.grantUri }
+                    sourceDao.deleteForTrack(trackId.value)
+                    database.trackDao().delete(trackId.value)
+                }
+                if (deleteManagedBytes) fileStore.requestDelete(trackId)
+                grantsToRelease.forEach { grant -> releaseGrantIfUnused(grant) }
+            }
+        }
+    }
 
     override suspend fun requireReadableFile(trackId: TrackId): File? =
         withContext(Dispatchers.IO) {
@@ -199,66 +373,115 @@ internal constructor(
         descriptor: TrackDescriptor,
         retentionPolicy: RetentionPolicy,
     ) {
+        registerManagedFileInternal(descriptor, retentionPolicy, skipIfExistingValid = false)
+    }
+
+    private suspend fun registerManagedFileInternal(
+        descriptor: TrackDescriptor,
+        retentionPolicy: RetentionPolicy,
+        skipIfExistingValid: Boolean,
+    ): Boolean {
         val normalized = normalizeDescriptor(descriptor)
-        sourceMutations.withTrack(normalized.trackId) {
+        return sourceMutations.withTrack(normalized.trackId) {
+            if (skipIfExistingValid) {
+                val existingSources =
+                    database.trackSourceDao().getForTrack(normalized.trackId.value)
+                val existing = existingSources.firstOrNull()
+                if (existing != null && isStoredSourceValid(existing, normalized.sizeBytes)) {
+                    if (existing.sourceType == TRACK_SOURCE_LINKED) {
+                        // The duplicate import created an unreferenced managed copy; discard it.
+                        fileStore.requestDelete(normalized.trackId)
+                    }
+                    return@withTrack false
+                }
+            }
             val publicationLease =
                 fileStore.acquireLease(
                     normalized.trackId,
                     ManagedFileLeaseReason.REFERENCE_PUBLICATION,
                 )
             try {
-                check(
-                    fileStore.hasVerified(
-                        normalized.trackId,
-                        normalized.sizeBytes,
-                    )
-                ) {
+                check(fileStore.hasVerified(normalized.trackId, normalized.sizeBytes)) {
                     "Managed audio is missing or incomplete"
                 }
                 val now = System.currentTimeMillis()
+                var created = false
+                val grantsToRelease = mutableListOf<String?>()
                 database.withTransaction {
+                    val sourceDao = database.trackSourceDao()
+                    created = database.trackDao().get(normalized.trackId.value) == null
                     upsertTrack(normalized, now)
                     val sourceId = "managed:${normalized.trackId.value}"
-                    val existing = database.trackSourceDao().get(sourceId)
+                    val existing = sourceDao.get(sourceId)
                     val effectiveRetention =
                         strongerRetention(
                             existing?.retentionPolicy?.let(::retentionPolicyOrNull),
                             retentionPolicy,
                         )
-                    database
-                        .trackSourceDao()
-                        .upsert(
-                            TrackSourceEntity(
-                                sourceId = sourceId,
-                                trackId = normalized.trackId.value,
-                                retentionPolicy = effectiveRetention.name,
-                                verified = true,
-                                lastVerifiedAt = now,
-                                expiresAt = effectiveRetention.expiryFrom(now),
-                            )
+                    val linked = sourceDao.linkedSourceForTrack(normalized.trackId.value)
+                    if (linked != null) {
+                        grantsToRelease += linked.grantUri
+                        sourceDao.delete(linked)
+                    }
+                    sourceDao.upsert(
+                        TrackSourceEntity(
+                            sourceId = sourceId,
+                            trackId = normalized.trackId.value,
+                            sourceType = TRACK_SOURCE_MANAGED,
+                            uri = null,
+                            grantUri = null,
+                            documentSizeBytes = null,
+                            documentLastModified = null,
+                            retentionPolicy = effectiveRetention.name,
+                            verified = true,
+                            lastVerifiedAt = now,
+                            expiresAt = effectiveRetention.expiryFrom(now),
                         )
+                    )
                 }
+                grantsToRelease.forEach { grant -> releaseGrantIfUnused(grant) }
                 fileStore.cancelPendingDelete(normalized.trackId)
                 check(database.trackSourceDao().countForTrack(normalized.trackId.value) > 0) {
                     fileStore.requestDelete(normalized.trackId)
                     "Managed registration was superseded by deletion"
                 }
+                created
             } finally {
                 publicationLease.close()
             }
         }
     }
 
+    private suspend fun isStoredSourceValid(
+        source: TrackSourceEntity,
+        expectedSize: Long,
+    ): Boolean =
+        when (source.sourceType) {
+            TRACK_SOURCE_LINKED -> isLinkedSourceValid(source)
+            TRACK_SOURCE_MANAGED -> fileStore.hasVerified(TrackId(source.trackId), expectedSize)
+            else -> false
+        }
+
     /**
-     * Imports audio into Unison's app-owned content-addressed store. File pickers, the Android
-     * share sheet, M3U resolution, playlists, and room additions all use this same path so playback
-     * never depends on a short-lived provider permission or a file that can move underneath the
-     * room.
+     * Imports audio into Unison. Eligible local documents picked by the user become linked sources;
+     * share-intent audio, cloud/virtual documents and non-persistable documents are copied into
+     * app-owned storage. There is never a source fallback chain or copy-on-read. Duplicate track
+     * ids keep their existing valid source and are reported as skipped.
      */
     suspend fun importUri(
         uri: Uri,
         retentionPolicy: RetentionPolicy = RetentionPolicy.KEEP_IN_LIBRARY,
+        allowLinked: Boolean = true,
+        grantHint: Uri? = null,
     ): TrackDescriptor =
+        importUriWithStatus(uri, retentionPolicy, allowLinked, grantHint).descriptor
+
+    suspend fun importUriWithStatus(
+        uri: Uri,
+        retentionPolicy: RetentionPolicy = RetentionPolicy.KEEP_IN_LIBRARY,
+        allowLinked: Boolean = true,
+        grantHint: Uri? = null,
+    ): ImportedTrack =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val name = queryDisplayName(resolver, uri)
@@ -286,6 +509,38 @@ internal constructor(
                     ),
             )
 
+            if (allowLinked && uri.scheme == ContentResolver.SCHEME_CONTENT) {
+                val link =
+                    prepareLinkedImport(uri, name, metadata, mimeResolution.mimeType, grantHint)
+                if (link != null) {
+                    try {
+                        val existing =
+                            database
+                                .trackSourceDao()
+                                .getForTrack(link.descriptor.trackId.value)
+                                .firstOrNull()
+                        if (
+                            existing != null &&
+                                isStoredSourceValid(existing, link.descriptor.sizeBytes)
+                        ) {
+                            return@withContext ImportedTrack(link.descriptor, created = false)
+                        }
+                        val created =
+                            registerLinkedDocument(
+                                link.descriptor,
+                                link.uri,
+                                link.grantUri,
+                                link.sizeBytes,
+                                link.lastModified,
+                                retentionPolicy,
+                            )
+                        return@withContext ImportedTrack(link.descriptor, created)
+                    } finally {
+                        finishGrantReference(link.grantUri.toString())
+                    }
+                }
+            }
+
             val result =
                 copyWithStorageBudget(resolver, uri) { input, copyLimit ->
                     fileStore.copyAndHashWithLease(
@@ -312,8 +567,13 @@ internal constructor(
                             originalFileName = name,
                         )
                     )
-                registerManagedFile(descriptor, retentionPolicy)
-                descriptor
+                val created =
+                    registerManagedFileInternal(
+                        descriptor,
+                        retentionPolicy,
+                        skipIfExistingValid = true,
+                    )
+                ImportedTrack(descriptor, created)
             } finally {
                 result.lease.close()
             }
@@ -342,10 +602,7 @@ internal constructor(
     override suspend fun touchTemporary(trackId: TrackId) {
         database
             .trackSourceDao()
-            .extendTemporary(
-                trackId.value,
-                System.currentTimeMillis() + TEMPORARY_RETENTION_MS,
-            )
+            .extendTemporary(trackId.value, System.currentTimeMillis() + TEMPORARY_RETENTION_MS)
     }
 
     suspend fun deleteTemporary(trackId: TrackId) {
@@ -356,17 +613,23 @@ internal constructor(
 
     private suspend fun deleteTemporarySources(trackId: TrackId) {
         var deleteManagedBytes = false
+        val linkedGrantsToRelease = mutableListOf<String?>()
         database.withTransaction {
             val sourceDao = database.trackSourceDao()
             val temporary =
                 sourceDao.getForTrack(trackId.value).filter {
                     it.retentionPolicy == RetentionPolicy.TEMPORARY_24_HOURS.name
                 }
-            for (source in temporary) sourceDao.delete(source)
+            for (source in temporary) {
+                if (source.sourceType == TRACK_SOURCE_LINKED)
+                    linkedGrantsToRelease += source.grantUri
+                sourceDao.delete(source)
+            }
             deleteManagedBytes = sourceDao.countForTrack(trackId.value) == 0
             if (deleteManagedBytes) database.trackDao().delete(trackId.value)
         }
         if (deleteManagedBytes) fileStore.requestDelete(trackId)
+        linkedGrantsToRelease.forEach { grant -> releaseGrantIfUnused(grant) }
     }
 
     suspend fun clearTemporary(excludedTrackIds: Set<TrackId> = emptySet()): Int =
@@ -421,15 +684,279 @@ internal constructor(
             database.withTransaction {
                 val trackSourceDao = database.trackSourceDao()
 
-                trackSourceDao.get(managedSourceId)?.let { source ->
-                    trackSourceDao.delete(source)
-                }
+                trackSourceDao.get(managedSourceId)?.let { source -> trackSourceDao.delete(source) }
                 deleteManagedBytes = trackSourceDao.countForTrack(trackId.value) == 0
                 if (deleteManagedBytes) database.trackDao().delete(trackId.value)
             }
             if (deleteManagedBytes) fileStore.requestDelete(trackId)
             null
         }
+
+    private data class LinkedBase(
+        val uri: Uri,
+        val grantUri: Uri,
+        val trackId: TrackId,
+        val sizeBytes: Long,
+        val lastModified: Long,
+    )
+
+    private data class LinkedDocument(
+        val uri: Uri,
+        val grantUri: Uri,
+        val descriptor: TrackDescriptor,
+        val sizeBytes: Long,
+        val lastModified: Long,
+    )
+
+    private data class LinkedDocumentMetadata(val sizeBytes: Long, val lastModified: Long)
+
+    private suspend fun prepareLinkedImport(
+        uri: Uri,
+        name: String?,
+        metadata: AudioMetadata,
+        mimeType: String?,
+        grantHint: Uri?,
+    ): LinkedDocument? {
+        val base = prepareLinkedBase(uri, grantHint) ?: return null
+        var transferred = false
+        try {
+            val descriptor =
+                runCatching {
+                        normalizeDescriptor(
+                            TrackDescriptor(
+                                trackId = base.trackId,
+                                sizeBytes = base.sizeBytes,
+                                mimeType = mimeType,
+                                durationMs = metadata.durationMs,
+                                title = metadata.title,
+                                artist = metadata.artist,
+                                album = metadata.album,
+                                originalFileName = name,
+                            )
+                        )
+                    }
+                    .getOrNull() ?: return null
+            transferred = true
+            return LinkedDocument(
+                uri = base.uri,
+                grantUri = base.grantUri,
+                descriptor = descriptor,
+                sizeBytes = base.sizeBytes,
+                lastModified = base.lastModified,
+            )
+        } finally {
+            if (!transferred) finishGrantReference(base.grantUri.toString())
+        }
+    }
+
+    /**
+     * Shared eligibility path: local non-virtual document, size/modification metadata, seekable
+     * descriptor, persisted read grant within the cap, and content hash computed without copying.
+     * Returns with one grant-ledger reference held; the caller must finish it after publication.
+     */
+    private suspend fun prepareLinkedBase(uri: Uri, grantHint: Uri? = null): LinkedBase? {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
+        val grantUri = grantHint ?: linkedGrantTarget(uri)
+        val grantKey = grantUri.toString()
+        val dao = database.trackSourceDao()
+        val existingGrants = dao.linkedGrantUris().toSet()
+        val activeGrants = grantLedger.activeUris().count { it !in existingGrants }
+        if (
+            grantKey !in existingGrants && existingGrants.size + activeGrants >= MAX_LINKED_GRANTS
+        ) {
+            log.debug(TAG, DiagnosticCategory.STORAGE, "storage.track.link_cap_reached")
+            return null
+        }
+        val document = queryLinkedDocumentMetadata(uri) ?: return null
+        if (!isSeekableDocument(uri)) return null
+        grantLedger.acquire(grantKey)
+        var transferred = false
+        try {
+            if (!hasPersistedReadGrant(grantKey) && !persistReadGrant(grantUri)) return null
+            val hashed =
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    runCatching { fileStore.hash(input, MAX_TRACK_BYTES) }.getOrNull()
+                } ?: return null
+            if (hashed.sizeBytes != document.sizeBytes) return null
+            transferred = true
+            return LinkedBase(
+                uri = uri,
+                grantUri = grantUri,
+                trackId = hashed.trackId,
+                sizeBytes = hashed.sizeBytes,
+                lastModified = document.lastModified,
+            )
+        } finally {
+            if (!transferred) finishGrantReference(grantKey)
+        }
+    }
+
+    private suspend fun registerLinkedDocument(
+        descriptor: TrackDescriptor,
+        uri: Uri,
+        grantUri: Uri,
+        sizeBytes: Long,
+        lastModified: Long,
+        retentionPolicy: RetentionPolicy,
+    ): Boolean =
+        sourceMutations.withTrack(descriptor.trackId) {
+            var removeManagedBytes = false
+            var created = false
+            val grantsToRelease = mutableListOf<String?>()
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                val sourceDao = database.trackSourceDao()
+                created = database.trackDao().get(descriptor.trackId.value) == null
+                upsertTrack(descriptor, now)
+                val existing = sourceDao.getForTrack(descriptor.trackId.value)
+                existing.forEach { source ->
+                    if (source.sourceType == TRACK_SOURCE_MANAGED) removeManagedBytes = true
+                    if (
+                        source.sourceType == TRACK_SOURCE_LINKED &&
+                            source.grantUri != grantUri.toString()
+                    ) {
+                        grantsToRelease += source.grantUri
+                    }
+                    sourceDao.delete(source)
+                }
+                val sourceId = "linked:${descriptor.trackId.value}"
+                val effectiveRetention =
+                    strongerRetention(
+                        existing
+                            .firstOrNull { it.sourceType == TRACK_SOURCE_LINKED }
+                            ?.retentionPolicy
+                            ?.let(::retentionPolicyOrNull),
+                        retentionPolicy,
+                    )
+                sourceDao.upsert(
+                    TrackSourceEntity(
+                        sourceId = sourceId,
+                        trackId = descriptor.trackId.value,
+                        sourceType = TRACK_SOURCE_LINKED,
+                        uri = uri.toString(),
+                        grantUri = grantUri.toString(),
+                        documentSizeBytes = sizeBytes,
+                        documentLastModified = lastModified,
+                        retentionPolicy = effectiveRetention.name,
+                        verified = true,
+                        lastVerifiedAt = now,
+                        expiresAt = effectiveRetention.expiryFrom(now),
+                    )
+                )
+            }
+            if (removeManagedBytes) fileStore.requestDelete(descriptor.trackId)
+            grantsToRelease.forEach { grant -> releaseGrantIfUnused(grant) }
+            created
+        }
+
+    private suspend fun queryLinkedDocumentMetadata(uri: Uri): LinkedDocumentMetadata? =
+        runCatching {
+                context.contentResolver
+                    .query(
+                        uri,
+                        arrayOf(
+                            DocumentsContract.Document.COLUMN_SIZE,
+                            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                            DocumentsContract.Document.COLUMN_FLAGS,
+                        ),
+                        null,
+                        null,
+                        null,
+                    )
+                    ?.use { cursor ->
+                        if (!cursor.moveToFirst()) return@use null
+                        if (cursor.isNull(0) || cursor.isNull(1)) return@use null
+                        val size = cursor.getLong(0)
+                        val lastModified = cursor.getLong(1)
+                        val flags = if (cursor.isNull(2)) 0 else cursor.getInt(2)
+                        if (
+                            size !in 1..MAX_TRACK_BYTES ||
+                                lastModified <= 0L ||
+                                flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT != 0
+                        ) {
+                            null
+                        } else {
+                            LinkedDocumentMetadata(size, lastModified)
+                        }
+                    }
+            }
+            .getOrNull()
+
+    private fun isSeekableDocument(uri: Uri): Boolean =
+        runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                    Os.lseek(descriptor.fileDescriptor, 0L, OsConstants.SEEK_CUR)
+                    true
+                } ?: false
+            }
+            .getOrDefault(false)
+
+    private suspend fun isLinkedSourceValid(source: TrackSourceEntity): Boolean {
+        val uri = source.uri?.let(Uri::parse) ?: return false
+        val grantKey = source.grantUri ?: return false
+        if (!hasPersistedReadGrant(grantKey)) return false
+        val expectedSize = source.documentSizeBytes ?: return false
+        val expectedModified = source.documentLastModified ?: return false
+        val metadata = queryLinkedDocumentMetadata(uri) ?: return false
+        return metadata.sizeBytes == expectedSize && metadata.lastModified == expectedModified
+    }
+
+    private fun linkedGrantTarget(uri: Uri): Uri {
+        val segments = uri.pathSegments
+        if (segments.size >= 2 && segments[0] == "tree") {
+            val authority = uri.authority
+            if (!authority.isNullOrEmpty()) {
+                return runCatching {
+                        DocumentsContract.buildTreeDocumentUri(authority, segments[1])
+                    }
+                    .getOrDefault(uri)
+            }
+        }
+        return uri
+    }
+
+    private fun hasPersistedReadGrant(grantKey: String): Boolean =
+        context.contentResolver.persistedUriPermissions.any { permission ->
+            permission.isReadPermission && permission.uri.toString() == grantKey
+        }
+
+    private fun persistReadGrant(uri: Uri): Boolean =
+        runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                true
+            }
+            .getOrDefault(false)
+
+    private suspend fun finishGrantReference(grantKey: String) {
+        if (!grantLedger.release(grantKey)) return
+        releaseGrantIfUnused(grantKey)
+    }
+
+    private suspend fun releaseGrantIfUnused(grantKey: String?) {
+        val key = grantKey?.takeIf(String::isNotEmpty) ?: return
+        if (grantLedger.isActive(key)) return
+        if (database.trackSourceDao().countLinkedByGrant(key) > 0) return
+        val uri = runCatching { key.toUri() }.getOrNull() ?: return
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+    }
+
+    private fun skipFully(input: InputStream, bytes: Long) {
+        var remaining = bytes
+        val buffer = ByteArray(8 * 1024)
+        while (remaining > 0) {
+            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read < 0) error("Linked document ended before offset")
+            if (read > 0) remaining -= read
+        }
+    }
 
     private fun strongerRetention(
         existing: RetentionPolicy?,
@@ -587,19 +1114,9 @@ internal constructor(
         private const val SQLITE_BIND_CHUNK_SIZE = 900
         private const val TEMPORARY_DELETE_BATCH_SIZE = 250
         private const val MIN_FREE_SPACE_BYTES = 32L * 1024L * 1024L
+        private const val MAX_LINKED_GRANTS = 64
         private val SUPPORTED_AUDIO_EXTENSIONS =
-            setOf(
-                "mp3",
-                "m4a",
-                "aac",
-                "wav",
-                "flac",
-                "ogg",
-                "opus",
-                "amr",
-                "3gp",
-                "mp4",
-            )
+            setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "amr", "3gp", "mp4")
     }
 }
 

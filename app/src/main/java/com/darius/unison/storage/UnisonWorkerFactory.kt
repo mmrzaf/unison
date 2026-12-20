@@ -12,6 +12,7 @@ class UnisonWorkerFactory(
     private val roomActive: () -> Boolean,
     private val log: DiagnosticLog,
     private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
+    private val releaseLinkGrant: (String) -> Unit = {},
 ) : WorkerFactory() {
     override fun createWorker(
         appContext: Context,
@@ -28,6 +29,7 @@ class UnisonWorkerFactory(
                     roomActive = roomActive,
                     log = log,
                     sourceMutations = sourceMutations,
+                    releaseLinkGrant = releaseLinkGrant,
                 )
 
             else -> null
