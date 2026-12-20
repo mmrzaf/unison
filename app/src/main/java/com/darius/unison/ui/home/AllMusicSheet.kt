@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.SearchOff
@@ -66,6 +68,8 @@ internal fun AllMusicScreen(
     sort: LibrarySort,
     totalCount: Int,
     temporaryTrackIds: Set<TrackId>,
+    linkedTrackIds: Set<TrackId>,
+    unavailableLinkedTrackIds: Set<TrackId>,
     playlists: List<PlaylistSummary>,
     onQueryChange: (String) -> Unit,
     onSortChange: (LibrarySort) -> Unit,
@@ -73,6 +77,9 @@ internal fun AllMusicScreen(
     onAddTracksToPlaylists: (Set<String>, List<TrackId>, String?) -> Unit,
     onKeepTracks: (Set<TrackId>) -> Unit,
     onRemoveTemporaryTracks: (Set<TrackId>) -> Unit,
+    onRepickTrack: (TrackId) -> Unit,
+    onCopyLinkedTrack: (TrackId) -> Unit,
+    onRemoveTrack: (TrackId) -> Unit,
     onSelectAll: (String, (Set<TrackId>) -> Unit) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -80,6 +87,7 @@ internal fun AllMusicScreen(
     var sortOpen by remember { mutableStateOf(false) }
     var playlistPickerOpen by remember { mutableStateOf(false) }
     var rowMenuTrack by remember { mutableStateOf<TrackDescriptor?>(null) }
+    var removeConfirmTrack by remember { mutableStateOf<TrackDescriptor?>(null) }
     var stableTracks by remember { mutableStateOf(tracks.itemSnapshotList.items) }
     val currentSnapshot = tracks.itemSnapshotList.items
     val refreshState = tracks.loadState.refresh
@@ -109,9 +117,7 @@ internal fun AllMusicScreen(
                 onBack()
             },
         ) {
-            IconButton(onClick = onChooseFiles) {
-                Icon(Icons.Default.AudioFile, "Add audio files")
-            }
+            IconButton(onClick = onChooseFiles) { Icon(Icons.Default.AudioFile, "Add audio files") }
         }
 
         if (selected.isNotEmpty()) {
@@ -200,6 +206,8 @@ internal fun AllMusicScreen(
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(stableTracks, key = { it.trackId.value }) { track ->
                         val isSelected = track.trackId in selected
+                        val isLinked = track.trackId in linkedTrackIds
+                        val linkedUnavailable = track.trackId in unavailableLinkedTrackIds
                         ListItem(
                             modifier =
                                 Modifier.combinedClickable(
@@ -230,10 +238,20 @@ internal fun AllMusicScreen(
                                     listOfNotNull(
                                             track.artist?.takeIf(String::isNotBlank),
                                             formatTrackDuration(track.durationMs),
+                                            if (linkedUnavailable) {
+                                                "Linked · File moved or changed"
+                                            } else if (isLinked) {
+                                                "Linked"
+                                            } else {
+                                                null
+                                            },
                                         )
                                         .joinToString(" · "),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    color =
+                                        if (linkedUnavailable) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
                             leadingContent = {
@@ -288,53 +306,131 @@ internal fun AllMusicScreen(
     }
 
     rowMenuTrack?.let { track ->
+        val isLinked = track.trackId in linkedTrackIds
+        val linkedUnavailable = track.trackId in unavailableLinkedTrackIds
         AlertDialog(
             onDismissRequest = { rowMenuTrack = null },
             title = { Text(track.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
-                    ListItem(
-                        headlineContent = { Text("Add to playlist") },
-                        leadingContent = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                        modifier =
-                            Modifier.combinedClickable(
-                                onClick = {
-                                    selected = setOf(track.trackId)
-                                    rowMenuTrack = null
-                                    playlistPickerOpen = true
-                                },
-                                onLongClick = {},
-                            ),
-                    )
-                    ListItem(
-                        headlineContent = { Text("Keep on this phone") },
-                        leadingContent = { Icon(Icons.Default.DownloadDone, null) },
-                        modifier =
-                            Modifier.combinedClickable(
-                                onClick = {
-                                    rowMenuTrack = null
-                                    onKeepTracks(setOf(track.trackId))
-                                },
-                                onLongClick = {},
-                            ),
-                    )
-                    if (track.trackId in temporaryTrackIds) {
+                    if (linkedUnavailable) {
                         ListItem(
-                            headlineContent = { Text("Remove temporary copy") },
+                            headlineContent = { Text("File moved or changed") },
+                            supportingContent = {
+                                Text("Locate the same audio file or remove this song.")
+                            },
+                            leadingContent = { Icon(Icons.Default.ErrorOutline, null) },
+                        )
+                        ListItem(
+                            headlineContent = { Text("Locate file") },
+                            leadingContent = { Icon(Icons.Default.FolderOpen, null) },
+                            modifier =
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        rowMenuTrack = null
+                                        onRepickTrack(track.trackId)
+                                    },
+                                    onLongClick = {},
+                                ),
+                        )
+                        ListItem(
+                            headlineContent = { Text("Remove from library") },
                             leadingContent = { Icon(Icons.Default.DeleteOutline, null) },
                             modifier =
                                 Modifier.combinedClickable(
                                     onClick = {
                                         rowMenuTrack = null
-                                        onRemoveTemporaryTracks(setOf(track.trackId))
+                                        removeConfirmTrack = track
                                     },
                                     onLongClick = {},
                                 ),
                         )
+                    } else {
+                        ListItem(
+                            headlineContent = { Text("Add to playlist") },
+                            leadingContent = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                            modifier =
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        selected = setOf(track.trackId)
+                                        rowMenuTrack = null
+                                        playlistPickerOpen = true
+                                    },
+                                    onLongClick = {},
+                                ),
+                        )
+                        ListItem(
+                            headlineContent = { Text("Keep on this phone") },
+                            leadingContent = { Icon(Icons.Default.DownloadDone, null) },
+                            modifier =
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        rowMenuTrack = null
+                                        onKeepTracks(setOf(track.trackId))
+                                    },
+                                    onLongClick = {},
+                                ),
+                        )
+                        if (isLinked) {
+                            ListItem(
+                                headlineContent = { Text("Copy into Unison") },
+                                supportingContent = {
+                                    Text("Keep an app-owned copy of this linked file.")
+                                },
+                                leadingContent = { Icon(Icons.Default.DownloadDone, null) },
+                                modifier =
+                                    Modifier.combinedClickable(
+                                        onClick = {
+                                            rowMenuTrack = null
+                                            onCopyLinkedTrack(track.trackId)
+                                        },
+                                        onLongClick = {},
+                                    ),
+                            )
+                        }
+                        if (track.trackId in temporaryTrackIds) {
+                            ListItem(
+                                headlineContent = { Text("Remove temporary copy") },
+                                leadingContent = { Icon(Icons.Default.DeleteOutline, null) },
+                                modifier =
+                                    Modifier.combinedClickable(
+                                        onClick = {
+                                            rowMenuTrack = null
+                                            onRemoveTemporaryTracks(setOf(track.trackId))
+                                        },
+                                        onLongClick = {},
+                                    ),
+                            )
+                        }
                     }
                 }
             },
             confirmButton = { TextButton(onClick = { rowMenuTrack = null }) { Text("Done") } },
+        )
+    }
+
+    removeConfirmTrack?.let { track ->
+        AlertDialog(
+            onDismissRequest = { removeConfirmTrack = null },
+            title = { Text("Remove from library?") },
+            text = {
+                Text(
+                    "Unison removes this song from your library and playlists. The file on your phone is not deleted."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        removeConfirmTrack = null
+                        onRemoveTrack(track.trackId)
+                    }
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeConfirmTrack = null }) { Text("Cancel") }
+            },
         )
     }
 

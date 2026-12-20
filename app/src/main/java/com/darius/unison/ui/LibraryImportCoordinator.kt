@@ -29,7 +29,7 @@ internal class LibraryImportCoordinator(
     private val scope: CoroutineScope,
     private val activeOperationCount: MutableStateFlow<Int>,
     private val message: MutableStateFlow<String?>,
-    private val roomActions: RoomSessionActions,
+    private val queueSelection: QueueSelectionCoordinator,
 ) {
     private val _importProgress = MutableStateFlow<ImportProgress?>(null)
     val importProgress = _importProgress.asStateFlow()
@@ -61,6 +61,56 @@ internal class LibraryImportCoordinator(
         job.cancel()
     }
 
+    fun importFolder(treeUri: Uri, toRoom: Boolean) {
+        if (importJob?.isActive == true) {
+            message.value = "Finish or cancel the current import first"
+            return
+        }
+        importJob = scope.launch {
+            activeOperationCount.update { it + 1 }
+            _importProgress.value = ImportProgress(0, 0, "Scanning folder")
+            var handedOff = false
+            container.persistedUriPermissions.persistReadPermission(treeUri)
+            try {
+                val uris = container.importManager.listAudioUris(treeUri)
+                if (uris.isEmpty()) {
+                    message.value = "No supported audio found in this folder"
+                    return@launch
+                }
+                _pendingMusicImport.value =
+                    PendingMusicImport(
+                        uris = uris,
+                        isM3u = false,
+                        defaultSaveToLibrary = true,
+                        defaultAddToRoom = toRoom,
+                        sharedFromAnotherApp = false,
+                        isFolder = true,
+                        folderGrantUri = treeUri,
+                    )
+                handedOff = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logImportFailure(
+                    eventName = "library.import.folder_failed",
+                    error = error,
+                    attributes = mapOf("import.folder_permission" to true),
+                )
+                message.value = "Unison could not read this folder"
+            } finally {
+                if (!handedOff) {
+                    container.persistedUriPermissions.releaseIfUnused(
+                        treeUri,
+                        container.trackRepository.linkedGrantUris(),
+                    )
+                }
+                _importProgress.value = null
+                activeOperationCount.update { (it - 1).coerceAtLeast(0) }
+                importJob = null
+            }
+        }
+    }
+
     fun importM3u(uri: Uri, toRoom: Boolean) {
         _pendingMusicImport.value =
             PendingMusicImport(
@@ -80,6 +130,7 @@ internal class LibraryImportCoordinator(
             treeUri,
             pending.playlistId,
             pending.manualSelections,
+            pending.allowLinked,
         )
     }
 
@@ -143,14 +194,27 @@ internal class LibraryImportCoordinator(
         val pending = _pendingM3uResolution.value ?: return
         _pendingM3uResolution.value = null
         if (pending.toRoom && pending.availableTracks.isNotEmpty()) {
-            roomActions.addTracksToRoom(pending.availableTracks.map { it.trackId })
+            queueSelection.request(
+                "Add playlist to room",
+                pending.availableTracks.map { it.trackId },
+            )
         }
-        val skipped = pending.unresolved.size + pending.ambiguous.size
+        val skippedUnavailable = pending.unresolved.size + pending.ambiguous.size
+        val skippedDuplicates = pending.skippedDuplicateCount
         message.value =
             when {
                 pending.availableTracks.isEmpty() -> "No playlist tracks were available"
-                skipped > 0 ->
-                    "Imported ${pending.availableTracks.size}; skipped $skipped unavailable"
+                skippedUnavailable > 0 || skippedDuplicates > 0 ->
+                    buildString {
+                        append("Imported ${pending.availableTracks.size}")
+                        if (skippedUnavailable > 0) {
+                            append("; skipped $skippedUnavailable unavailable")
+                        }
+                        if (skippedDuplicates > 0) {
+                            append("; skipped $skippedDuplicates duplicate")
+                            if (skippedDuplicates != 1) append('s')
+                        }
+                    }
                 else ->
                     "Imported ${pending.availableTracks.size} track${if (pending.availableTracks.size == 1) "" else "s"}"
             }
@@ -179,7 +243,17 @@ internal class LibraryImportCoordinator(
     fun resolvePendingImport(destination: MusicDestination?) {
         val pending = _pendingMusicImport.value ?: return
         _pendingMusicImport.value = null
-        if (destination == null || !destination.hasDestination) return
+        if (destination == null || !destination.hasDestination) {
+            pending.folderGrantUri?.let { grant ->
+                scope.launch {
+                    container.persistedUriPermissions.releaseIfUnused(
+                        grant,
+                        container.trackRepository.linkedGrantUris(),
+                    )
+                }
+            }
+            return
+        }
         if (pending.isM3u) {
             startM3uImport(
                 sourceUri = pending.uris.single(),
@@ -187,12 +261,16 @@ internal class LibraryImportCoordinator(
                 treeUri = null,
                 existingPlaylistId = null,
                 manualSelections = emptyMap(),
+                allowLinked = !pending.sharedFromAnotherApp,
             )
             return
         }
         startAudioImport(
             uris = pending.uris,
             destination = destination,
+            allowLinked = !pending.sharedFromAnotherApp,
+            isFolder = pending.isFolder,
+            folderGrantUri = pending.folderGrantUri,
         )
     }
 
@@ -202,6 +280,7 @@ internal class LibraryImportCoordinator(
         treeUri: Uri?,
         existingPlaylistId: String?,
         manualSelections: Map<Int, TrackId>,
+        allowLinked: Boolean = true,
     ) {
         if (importJob?.isActive == true) {
             message.value = "Finish or cancel the current import first"
@@ -217,6 +296,7 @@ internal class LibraryImportCoordinator(
                         musicTreeUri = treeUri,
                         existingPlaylistId = existingPlaylistId,
                         manualSelections = manualSelections,
+                        allowLinked = allowLinked,
                         onProgress = { progress ->
                             _importProgress.value = progress.toUiProgress()
                         },
@@ -227,7 +307,10 @@ internal class LibraryImportCoordinator(
                     else {
                         container.persistedUriPermissions.withTemporaryReadPermission(
                             treeUri,
-                            block,
+                            keep = { key ->
+                                container.trackRepository.linkedGrantUris().contains(key)
+                            },
+                            block = block,
                         )
                     }
                 updatePendingM3u(
@@ -239,6 +322,7 @@ internal class LibraryImportCoordinator(
                         unresolved = result.unresolved,
                         ambiguous = result.ambiguous,
                         manualSelections = manualSelections,
+                        allowLinked = allowLinked,
                     )
                 )
             } catch (cancelled: CancellationException) {
@@ -271,10 +355,18 @@ internal class LibraryImportCoordinator(
         if (pending.ambiguous.isEmpty() && pending.unresolved.isEmpty()) {
             _pendingM3uResolution.value = null
             if (pending.toRoom && pending.availableTracks.isNotEmpty()) {
-                roomActions.addTracksToRoom(pending.availableTracks.map { it.trackId })
+                queueSelection.request(
+                    "Add playlist to room",
+                    pending.availableTracks.map { it.trackId },
+                )
             }
+            val skippedDuplicates = pending.skippedDuplicateCount
             message.value =
-                "Imported ${pending.availableTracks.size} track${if (pending.availableTracks.size == 1) "" else "s"}"
+                if (skippedDuplicates > 0) {
+                    "Imported ${pending.availableTracks.size}; skipped $skippedDuplicates duplicate${if (skippedDuplicates == 1) "" else "s"}"
+                } else {
+                    "Imported ${pending.availableTracks.size} track${if (pending.availableTracks.size == 1) "" else "s"}"
+                }
         } else {
             _pendingM3uResolution.value = pending
             message.value =
@@ -290,11 +382,32 @@ internal class LibraryImportCoordinator(
     private fun startAudioImport(
         uris: List<Uri>,
         destination: MusicDestination,
+        allowLinked: Boolean,
+        isFolder: Boolean = false,
+        folderGrantUri: Uri? = null,
     ) {
         val uniqueUris = uris.distinct()
-        if (uniqueUris.isEmpty()) return
+        if (uniqueUris.isEmpty()) {
+            folderGrantUri?.let { grant ->
+                scope.launch {
+                    container.persistedUriPermissions.releaseIfUnused(
+                        grant,
+                        container.trackRepository.linkedGrantUris(),
+                    )
+                }
+            }
+            return
+        }
         if (importJob?.isActive == true) {
             message.value = "Finish or cancel the current import first"
+            folderGrantUri?.let { grant ->
+                scope.launch {
+                    container.persistedUriPermissions.releaseIfUnused(
+                        grant,
+                        container.trackRepository.linkedGrantUris(),
+                    )
+                }
+            }
             return
         }
         importJob = scope.launch {
@@ -308,19 +421,31 @@ internal class LibraryImportCoordinator(
                         RetentionPolicy.TEMPORARY_24_HOURS
                     }
                 val result =
-                    container.importManager.importAudio(uniqueUris, retention) { completed, total ->
+                    container.importManager.importAudio(
+                        uniqueUris,
+                        retention,
+                        allowLinked = allowLinked,
+                        grantHint = folderGrantUri,
+                    ) { completed, total ->
                         _importProgress.value = ImportProgress(completed, total)
                     }
-                val trackIds = result.tracks.map { it.trackId }
+                val trackIds = result.tracks.map { it.trackId }.distinct()
+                var skippedCount = result.skippedCount
                 if (destination.addToRoom && trackIds.isNotEmpty()) {
-                    roomActions.addTracksToRoom(trackIds)
+                    queueSelection.request(
+                        title = if (isFolder) "Add folder to room" else "Add music to room",
+                        trackIds = trackIds,
+                        alwaysOfferChoice = isFolder,
+                    )
                 }
 
                 var playlistFailures = 0
                 if (trackIds.isNotEmpty()) {
                     destination.playlistIds.distinct().forEach { playlistId ->
                         try {
-                            container.playlistRepository.appendTracks(playlistId, trackIds)
+                            val appended =
+                                container.playlistRepository.appendTracks(playlistId, trackIds)
+                            skippedCount += appended.skippedCount
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
@@ -365,6 +490,7 @@ internal class LibraryImportCoordinator(
                             mapOf(
                                 "import.requested_count" to uniqueUris.size,
                                 "import.imported_count" to trackIds.size,
+                                "import.skipped_count" to skippedCount,
                                 "import.error_count" to result.errors.size,
                             ),
                     )
@@ -373,6 +499,7 @@ internal class LibraryImportCoordinator(
                 message.value =
                     importCompletionMessage(
                         importedCount = trackIds.size,
+                        skippedCount = skippedCount,
                         importErrorCount = result.errors.size,
                         playlistFailures = playlistFailures,
                         destination = destination,
@@ -396,6 +523,12 @@ internal class LibraryImportCoordinator(
                 )
                 message.value = "Unison could not add this music"
             } finally {
+                folderGrantUri?.let { grant ->
+                    container.persistedUriPermissions.releaseIfUnused(
+                        grant,
+                        container.trackRepository.linkedGrantUris(),
+                    )
+                }
                 _importProgress.value = null
                 activeOperationCount.update { (it - 1).coerceAtLeast(0) }
                 importJob = null
@@ -405,6 +538,7 @@ internal class LibraryImportCoordinator(
 
     private fun importCompletionMessage(
         importedCount: Int,
+        skippedCount: Int,
         importErrorCount: Int,
         playlistFailures: Int,
         destination: MusicDestination,
@@ -431,10 +565,16 @@ internal class LibraryImportCoordinator(
                 2 -> places.joinToString(" and ")
                 else -> places.dropLast(1).joinToString(", ") + ", and " + places.last()
             }
-        return if (suffix.isBlank()) {
-            "Added $importedCount ${if (importedCount == 1) "song" else "songs"}"
+        val base =
+            if (suffix.isBlank()) {
+                "Added $importedCount ${if (importedCount == 1) "song" else "songs"}"
+            } else {
+                "Added $importedCount ${if (importedCount == 1) "song" else "songs"} to $suffix"
+            }
+        return if (skippedCount > 0) {
+            "$base; skipped $skippedCount duplicate${if (skippedCount == 1) "" else "s"}"
         } else {
-            "Added $importedCount ${if (importedCount == 1) "song" else "songs"} to $suffix"
+            base
         }
     }
 
@@ -476,13 +616,7 @@ internal class LibraryImportCoordinator(
         val name =
             runCatching {
                     application.contentResolver
-                        .query(
-                            uri,
-                            arrayOf(OpenableColumns.DISPLAY_NAME),
-                            null,
-                            null,
-                            null,
-                        )
+                        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
                 }
                 .getOrNull()
@@ -557,10 +691,6 @@ internal class LibraryImportCoordinator(
     private companion object {
         const val TAG = "LibraryImport"
         val M3U_MIME_TYPES =
-            setOf(
-                "audio/x-mpegurl",
-                "application/vnd.apple.mpegurl",
-                "application/x-mpegurl",
-            )
+            setOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl")
     }
 }

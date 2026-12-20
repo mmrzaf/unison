@@ -22,7 +22,7 @@ internal class PlaylistActions(
     private val activeOperationCount: MutableStateFlow<Int>,
     private val message: MutableStateFlow<String?>,
     private val availableQueueSlots: () -> Int?,
-    private val addTracksToRoom: (List<TrackId>, Boolean) -> Unit,
+    private val queueSelection: QueueSelectionCoordinator,
 ) {
     private val _selectedPlaylist = MutableStateFlow<PlaylistDetail?>(null)
     val selectedPlaylist = _selectedPlaylist.asStateFlow()
@@ -75,10 +75,22 @@ internal class PlaylistActions(
         if (trackIds.isEmpty()) return
         scope.launch {
             userResult {
-                    container.playlistRepository.appendTracks(playlistId, trackIds)
+                    val result = container.playlistRepository.appendTracks(playlistId, trackIds)
                     refreshSelected(playlistId)
+                    result
                 }
-                .onSuccess { message.value = "Songs added" }
+                .onSuccess { result ->
+                    message.value =
+                        when {
+                            result.addedCount == 0 && result.skippedCount > 0 ->
+                                "Those songs are already in this playlist"
+
+                            result.skippedCount > 0 ->
+                                "Added ${result.addedCount}; skipped ${result.skippedCount} duplicate${if (result.skippedCount == 1) "" else "s"}"
+
+                            else -> "Songs added"
+                        }
+                }
                 .onFailure { message.value = "Could not update playlist" }
         }
     }
@@ -100,9 +112,13 @@ internal class PlaylistActions(
             try {
                 var succeeded = 0
                 var failed = 0
+                var skipped = 0
                 existingIds.forEach { playlistId ->
                     userResult { container.playlistRepository.appendTracks(playlistId, trackIds) }
-                        .onSuccess { succeeded += 1 }
+                        .onSuccess { result ->
+                            succeeded += 1
+                            skipped += result.skippedCount
+                        }
                         .onFailure { failed += 1 }
                 }
                 normalizedNewName?.let { name ->
@@ -114,13 +130,19 @@ internal class PlaylistActions(
                     ?.playlistId
                     ?.takeIf { it in existingIds }
                     ?.let { refreshSelected(it) }
-                message.value =
+                val base =
                     when {
                         succeeded == 0 -> "Could not update playlists"
                         failed > 0 ->
                             "Added songs; $failed playlist${if (failed == 1) "" else "s"} could not be updated"
                         succeeded == 1 -> "Songs added to playlist"
                         else -> "Songs added to $succeeded playlists"
+                    }
+                message.value =
+                    if (succeeded > 0 && skipped > 0) {
+                        "$base; skipped $skipped duplicate${if (skipped == 1) "" else "s"}"
+                    } else {
+                        base
                     }
             } finally {
                 activeOperationCount.update { (it - 1).coerceAtLeast(0) }
@@ -171,7 +193,12 @@ internal class PlaylistActions(
                     when {
                         detail == null -> message.value = "This playlist is no longer available"
                         detail.tracks.isEmpty() -> message.value = "This playlist is empty"
-                        else -> addTracksToRoom(detail.tracks.map { it.trackId }, false)
+                        else ->
+                            queueSelection.request(
+                                title = "Add ${detail.name} to room",
+                                trackIds = detail.tracks.map { it.trackId },
+                                insertAfterCurrent = false,
+                            )
                     }
                 }
                 .onFailure { message.value = "Could not open playlist" }
@@ -194,7 +221,7 @@ internal class PlaylistActions(
                     userResult {
                         val allMusicTracks =
                             if (includeAllMusic) {
-                                container.trackRepository.libraryTrackIds("", availableSlots)
+                                container.trackRepository.libraryTrackIds("")
                             } else {
                                 emptySet()
                             }
@@ -203,12 +230,18 @@ internal class PlaylistActions(
                                 container.playlistRepository.get(playlistId)
                             }
                         QueueAddSelectionPolicy.merge(allMusicTracks, details, trackIds)
-                            .take(availableSlots)
                     }
                 }
-                .onSuccess { selectedTracks ->
-                    if (selectedTracks.isEmpty()) message.value = "The selected music is empty"
-                    else addTracksToRoom(selectedTracks, insertAfterCurrent)
+                .onSuccess { candidates ->
+                    if (candidates.isEmpty()) {
+                        message.value = "The selected music is empty"
+                    } else {
+                        queueSelection.request(
+                            title = "Add selected music to room",
+                            trackIds = candidates,
+                            insertAfterCurrent = insertAfterCurrent,
+                        )
+                    }
                 }
                 .onFailure { message.value = "Could not add this music" }
         }
@@ -229,8 +262,8 @@ internal class PlaylistActions(
                                         // other app can read, so the portable reference is the
                                         // original filename relative to the exported playlist.
                                         reference =
-                                            track.originalFileName
-                                                ?: "unison-${track.trackId.value}.audio",
+                                            track.originalFileName?.takeIf(String::isNotBlank)
+                                                ?: "${track.displayTitle.safeFileName().ifBlank { "track" }}.audio",
                                         durationSeconds =
                                             track.durationMs.takeIf { it > 0 }?.div(1000),
                                         displayTitle =

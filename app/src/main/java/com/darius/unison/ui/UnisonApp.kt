@@ -52,6 +52,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import com.darius.unison.model.AppCommand
 import com.darius.unison.model.DiscoveredRoom
 import com.darius.unison.model.RoomJoinCredential
+import com.darius.unison.model.TrackId
 
 private sealed interface PendingNetworkPermissionAction {
     val scope: String
@@ -161,6 +162,19 @@ fun UnisonApp(viewModel: MainViewModel) {
     val m3uFolderLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             uri?.let(viewModel::resolvePendingM3u)
+        }
+    val folderImportLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            uri?.let { viewModel.importFolder(it, importToRoom) }
+        }
+    var pendingRepickTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    val repickLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val trackId = pendingRepickTrackId
+            pendingRepickTrackId = null
+            if (uri != null && trackId != null) {
+                viewModel.repickLinkedSource(TrackId(trackId), uri)
+            }
         }
     var exportPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     val exportLauncher =
@@ -306,6 +320,14 @@ fun UnisonApp(viewModel: MainViewModel) {
         )
     }
 
+    ui.pendingQueueSelection?.let { pending ->
+        QueueSelectionSheet(
+            pending = pending,
+            onDismiss = viewModel::dismissQueueSelection,
+            onConfirm = viewModel::confirmQueueSelection,
+        )
+    }
+
     ui.pendingM3uResolution?.let { pending ->
         val ambiguity = pending.ambiguous.firstOrNull()
         if (ambiguity != null) {
@@ -443,6 +465,8 @@ fun UnisonApp(viewModel: MainViewModel) {
                             sort = ui.librarySort,
                             totalCount = ui.libraryTotalCount,
                             temporaryTrackIds = ui.temporaryTrackIds,
+                            linkedTrackIds = ui.linkedTrackIds,
+                            unavailableLinkedTrackIds = ui.unavailableLinkedTrackIds,
                             playlists = ui.playlists,
                             onQueryChange = viewModel::setLibraryQuery,
                             onSortChange = viewModel::setLibrarySort,
@@ -453,6 +477,12 @@ fun UnisonApp(viewModel: MainViewModel) {
                             onAddTracksToPlaylists = viewModel::addTracksToPlaylists,
                             onKeepTracks = viewModel::keepTracks,
                             onRemoveTemporaryTracks = viewModel::removeTemporaryTracks,
+                            onRepickTrack = { trackId ->
+                                pendingRepickTrackId = trackId.value
+                                repickLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onCopyLinkedTrack = viewModel::copyLinkedToManaged,
+                            onRemoveTrack = viewModel::removeLinkedTrack,
                             onSelectAll = viewModel::loadTrackIds,
                             onBack = { allMusicOpen = false },
                         )
@@ -487,6 +517,10 @@ fun UnisonApp(viewModel: MainViewModel) {
                                 importToRoom = false
                                 m3uLauncher.launch(M3U_TYPES)
                             },
+                            onImportFolder = {
+                                importToRoom = false
+                                folderImportLauncher.launch(null)
+                            },
                             onEditName = { showNameEdit = true },
                             onShowAbout = { showAbout = true },
                             onSetRetentionPolicy = viewModel::setRetentionPolicy,
@@ -494,7 +528,10 @@ fun UnisonApp(viewModel: MainViewModel) {
                             onStopOfflineNetwork = {
                                 viewModel.command(AppCommand.StopOfflineNetwork)
                             },
-                            onOpenAllMusic = { allMusicOpen = true },
+                            onOpenAllMusic = {
+                                viewModel.refreshLinkedSourceStatus()
+                                allMusicOpen = true
+                            },
                             onOpenPlaylist = { playlistId ->
                                 allMusicOpen = false
                                 viewModel.openPlaylist(playlistId)
@@ -509,6 +546,7 @@ fun UnisonApp(viewModel: MainViewModel) {
                     playlists = ui.playlists,
                     libraryTotalCount = ui.libraryTotalCount,
                     temporaryTrackIds = ui.temporaryTrackIds,
+                    linkedTrackIds = ui.linkedTrackIds,
                     playbackPositionFlow = viewModel.playbackPositionMs,
                     pickerTracksFlow = viewModel.pickerTracks,
                     pickerQueryState = viewModel.pickerQuery,
@@ -541,6 +579,10 @@ fun UnisonApp(viewModel: MainViewModel) {
                                         importM3u = {
                                             importToRoom = true
                                             m3uLauncher.launch(M3U_TYPES)
+                                        },
+                                        importFolder = {
+                                            importToRoom = true
+                                            folderImportLauncher.launch(null)
                                         },
                                         pickerQueryChange = viewModel::setPickerQuery,
                                         selectAllTracks = viewModel::loadRoomTrackIds,

@@ -42,6 +42,8 @@ data class PendingMusicImport(
     val defaultSaveToLibrary: Boolean,
     val defaultAddToRoom: Boolean,
     val sharedFromAnotherApp: Boolean,
+    val isFolder: Boolean = false,
+    val folderGrantUri: Uri? = null,
 )
 
 data class PendingM3uResolution(
@@ -52,15 +54,20 @@ data class PendingM3uResolution(
     val unresolved: List<M3uUnresolvedEntry>,
     val ambiguous: List<M3uAmbiguousEntry>,
     val manualSelections: Map<Int, TrackId> = emptyMap(),
+    val allowLinked: Boolean = true,
 ) {
     val availableTracks: List<TrackDescriptor>
-        get() = resolvedEntries.sortedBy(M3uResolvedEntry::entryIndex).map { it.track }
+        get() =
+            resolvedEntries
+                .sortedBy(M3uResolvedEntry::entryIndex)
+                .map { it.track }
+                .distinctBy { it.trackId }
+
+    val skippedDuplicateCount: Int
+        get() = (resolvedEntries.size - availableTracks.size).coerceAtLeast(0)
 }
 
-internal data class LibraryControls(
-    val query: String,
-    val sort: LibrarySort,
-)
+internal data class LibraryControls(val query: String, val sort: LibrarySort)
 
 internal data class LibraryUiData(
     val totalCount: Int,
@@ -68,12 +75,11 @@ internal data class LibraryUiData(
     val temporaryTrackIds: Set<TrackId>,
     val storageSummary: StorageSummary,
     val controls: LibraryControls,
+    val linkedTrackIds: Set<TrackId> = emptySet(),
+    val unavailableLinkedTrackIds: Set<TrackId> = emptySet(),
 )
 
-internal data class OperationState(
-    val busy: Boolean,
-    val importProgress: ImportProgress?,
-)
+internal data class OperationState(val busy: Boolean, val importProgress: ImportProgress?)
 
 internal data class TransientUiState(
     val operation: OperationState,
@@ -81,6 +87,7 @@ internal data class TransientUiState(
     val pendingM3uResolution: PendingM3uResolution?,
     val selectedPlaylist: PlaylistDetail?,
     val pendingMusicImport: PendingMusicImport?,
+    val pendingQueueSelection: PendingQueueSelection? = null,
 )
 
 data class MainUiState(
@@ -101,4 +108,7 @@ data class MainUiState(
     val pendingM3uResolution: PendingM3uResolution? = null,
     val selectedPlaylist: PlaylistDetail? = null,
     val pendingMusicImport: PendingMusicImport? = null,
+    val pendingQueueSelection: PendingQueueSelection? = null,
+    val linkedTrackIds: Set<TrackId> = emptySet(),
+    val unavailableLinkedTrackIds: Set<TrackId> = emptySet(),
 )

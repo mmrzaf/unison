@@ -109,6 +109,30 @@ class PlaylistRepositoryAndroidTest {
     }
 
     @Test
+    fun appendDeduplicatesAndReportsSkippedTracks() = runBlocking {
+        seedTracks(4)
+        val playlistId = repository.create("Dedupe", listOf(TrackId("track-0"), TrackId("track-1")))
+
+        val result =
+            repository.appendTracks(
+                playlistId,
+                listOf(
+                    TrackId("track-1"),
+                    TrackId("track-2"),
+                    TrackId("track-2"),
+                    TrackId("track-3"),
+                ),
+            )
+
+        assertEquals(2, result.addedCount)
+        assertEquals(2, result.skippedCount)
+        assertEquals(
+            listOf("track-0", "track-1", "track-2", "track-3"),
+            database.playlistDao().entries(playlistId).map { it.trackId },
+        )
+    }
+
+    @Test
     fun samePositionMoveIsNoOp() = runBlocking {
         seedPlaylist(3)
         repository.moveTrack(PLAYLIST_ID, 1, 1)

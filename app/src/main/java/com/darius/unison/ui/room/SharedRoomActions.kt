@@ -32,6 +32,7 @@ internal class RoomQueueActions(
     val repeat: (RepeatMode) -> Unit,
     val chooseFiles: () -> Unit,
     val importM3u: () -> Unit,
+    val importFolder: () -> Unit,
     val pickerQueryChange: (String) -> Unit,
     val selectAllTracks: (String, (Set<TrackId>) -> Unit) -> Unit,
     val addLibrarySelectionToRoom: (Boolean, List<String>, List<TrackId>, Boolean) -> Unit,

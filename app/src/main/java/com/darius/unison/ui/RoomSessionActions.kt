@@ -110,19 +110,37 @@ internal class RoomSessionActions(
             return
         }
         val availableSlots = availableQueueSlots() ?: return
-        val selectedTracks = trackIds.take(availableSlots)
-        command(
-            AppCommand.AddTracks(selectedTracks, insertAfterCurrent),
-            feedback =
+        val queuedTrackIds =
+            container.roomStore.structure.value.snapshot
+                ?.queue
+                ?.mapTo(hashSetOf()) { it.track.trackId }
+                .orEmpty()
+        val unique = trackIds.distinct()
+        val fresh = unique.filterNot { it in queuedTrackIds }
+        val skipped = unique.size - fresh.size
+        if (fresh.isEmpty()) {
+            message.value = "Those songs are already in the queue"
+            return
+        }
+        val selectedTracks = fresh.take(availableSlots)
+        val truncated = fresh.size - selectedTracks.size
+        val feedback = buildString {
+            append(
                 when {
                     insertAfterCurrent -> "Added next"
-                    selectedTracks.size < trackIds.size ->
-                        "Adding ${selectedTracks.size} songs; the queue holds up to ${RoomReducer.MAX_QUEUE_ITEMS}"
-
                     selectedTracks.size == 1 -> "Added to the queue"
                     else -> "Adding ${selectedTracks.size} songs"
-                },
-        )
+                }
+            )
+            if (skipped > 0) {
+                append("; skipped $skipped duplicate")
+                if (skipped != 1) append('s')
+            }
+            if (truncated > 0) {
+                append("; the queue holds up to ${RoomReducer.MAX_QUEUE_ITEMS}")
+            }
+        }
+        command(AppCommand.AddTracks(selectedTracks, insertAfterCurrent), feedback = feedback)
     }
 
     fun loadTrackIds(query: String, onLoaded: (Set<TrackId>) -> Unit) {
@@ -134,9 +152,9 @@ internal class RoomSessionActions(
     }
 
     fun loadRoomTrackIds(query: String, onLoaded: (Set<TrackId>) -> Unit) {
-        val availableSlots = availableQueueSlots() ?: return
+        availableQueueSlots() ?: return
         scope.launch {
-            userResult { container.trackRepository.libraryTrackIds(query, availableSlots) }
+            userResult { container.trackRepository.libraryTrackIds(query) }
                 .onSuccess(onLoaded)
                 .onFailure { message.value = "Could not load music for the room" }
         }
