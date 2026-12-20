@@ -1,6 +1,6 @@
 [versions]
-appVersionName = "1.2.0"
-appVersionCode = "16"
+appVersionName = "1.3.0"
+appVersionCode = "17"
 agp = "8.13.2"
 kotlin = "2.3.21"
 compileSdk = "36"
@@ -9,7 +9,7 @@ minSdk = "30"
 targetSdk = "33"
 composeBom = "2026.06.00"
 # Unison is a sideloaded APK qualified on Android 11, 13, and 16. compileSdk 36 supports
-# guarded current-platform APIs; targetSdk intentionally remains 33 for the 1.2 release line.
+# guarded current-platform APIs; targetSdk intentionally remains 33 for the 1.3 release line.
 coreKtx = "1.18.0"
 activityCompose = "1.13.0"
 lifecycle = "2.10.0"

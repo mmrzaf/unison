@@ -103,7 +103,7 @@ android {
         // Dependency and toolchain upgrades are explicit release work, not lint findings. Keep all
         // source, API-use, accessibility, lifecycle, and correctness checks enabled.
         disable += setOf("AndroidGradlePluginVersion", "GradleDependency")
-        // The 1.2 release line is qualified on Android 11, 13, and 16 with targetSdk 33
+        // The 1.3 release line is qualified on Android 11, 13, and 16 with targetSdk 33
         // intentionally pinned.
         disable += "OldTargetApi"
     }
