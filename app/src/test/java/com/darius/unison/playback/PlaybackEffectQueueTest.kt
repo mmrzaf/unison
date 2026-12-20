@@ -291,6 +291,62 @@ class PlaybackEffectQueueTest {
         }
     }
 
+    @Test
+    fun resetForSessionDropsQueuedExactWorkFromEndedSession() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val applied = Collections.synchronizedList(mutableListOf<String>())
+        val dispatcher =
+            PlaybackEffectQueue(
+                scope = scope,
+                clock = MonotonicClock(System::nanoTime),
+                applyExact = { body, _, _ ->
+                    val commandId =
+                        when (body) {
+                            is ProtocolBody.PauseScheduled -> body.commandId
+                            is ProtocolBody.SeekScheduled -> body.commandId
+                            else -> null
+                        }
+                    applied += commandId.orEmpty()
+                    if (commandId == "old-1") {
+                        firstStarted.complete(Unit)
+                        releaseFirst.await()
+                    }
+                },
+                reconcileLatest = {},
+                onFailure = { _, error, _ -> throw error },
+            )
+        try {
+            dispatcher.submit(
+                ProtocolBody.PauseScheduled(QueueItemId("item"), 0, 0, "old-1"),
+                snapshot(1),
+            )
+            withTimeout(2_000) { firstStarted.await() }
+            dispatcher.submit(
+                ProtocolBody.PauseScheduled(QueueItemId("item"), 0, 0, "old-2"),
+                snapshot(2),
+            )
+
+            dispatcher.resetForSession()
+            releaseFirst.complete(Unit)
+            delay(100)
+            dispatcher.submit(
+                ProtocolBody.SeekScheduled(QueueItemId("item"), 500, true, 0, "new-1"),
+                snapshot(3),
+            )
+            withTimeout(2_000) {
+                while ("new-1" !in applied) delay(5)
+            }
+
+            assertEquals(listOf("old-1", "new-1"), applied.toList())
+        } finally {
+            releaseFirst.complete(Unit)
+            dispatcher.close()
+            scope.cancel()
+        }
+    }
+
     private fun snapshot(sequence: Long, playing: Boolean = false): RoomSnapshot {
         val peer = PeerId("peer")
         val item =

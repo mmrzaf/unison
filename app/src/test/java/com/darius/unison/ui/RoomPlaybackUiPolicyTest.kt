@@ -169,6 +169,22 @@ class RoomPlaybackUiPolicyTest {
     }
 
     @Test
+    fun inhibitedAudioFocusDoesNotDisablePlayWhenRoomIsPaused() {
+        val controls =
+            RoomPlaybackUiPolicy.controls(
+                hasCurrentItem = true,
+                hasSeekableDuration = true,
+                canonicalIsPlaying = false,
+                localParticipation = LocalPlaybackParticipation.OUTPUT_INHIBITED,
+                localInhibitionReason = LocalPlaybackInhibitionReason.AUDIO_FOCUS,
+                localAutomaticRejoinAllowed = true,
+            )
+
+        assertEquals(RoomPlaybackUiPolicy.PrimaryControl.REJOIN, controls.primaryControl)
+        assertTrue(controls.primaryActionEnabled)
+    }
+
+    @Test
     fun pendingSuccessorOwnsCenterControlAndDisablesSeek() {
         val controls =
             RoomPlaybackUiPolicy.controls(

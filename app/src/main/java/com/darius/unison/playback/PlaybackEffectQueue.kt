@@ -3,6 +3,7 @@ package com.darius.unison.playback
 import com.darius.unison.model.RoomSnapshot
 import com.darius.unison.protocol.ProtocolBody
 import com.darius.unison.util.MonotonicClock
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -56,6 +57,7 @@ class PlaybackEffectQueue(
     data class ExactContext(
         val executable: Boolean,
         val coordinator: Boolean,
+        val sessionGeneration: Long = 0L,
     )
 
     data class PlaybackReconciliation(
@@ -72,17 +74,20 @@ class PlaybackEffectQueue(
 
     private sealed interface Work {
         val submittedNs: Long
+        val generation: Long
 
         data class Exact(
             val body: ProtocolBody,
             val snapshot: RoomSnapshot,
             val context: ExactContext,
             override val submittedNs: Long,
+            override val generation: Long,
         ) : Work
 
         data class Reconcile(
             val batchId: Long,
             override val submittedNs: Long,
+            override val generation: Long,
         ) : Work
     }
 
@@ -93,6 +98,7 @@ class PlaybackEffectQueue(
     )
 
     private val stateLock = Any()
+    private val generation = AtomicLong(0L)
     private val work = Channel<Work>(Channel.UNLIMITED)
     private val pendingReconciliations = mutableMapOf<Long, PendingReconciliation>()
     private var openReconciliationBatchId: Long? = null
@@ -107,6 +113,7 @@ class PlaybackEffectQueue(
     private var failures = 0L
     private val worker: Job = scope.launch {
         for (item in work) {
+            if (item.generation != generation.get()) continue
             val startedNs = clock.nowNs()
             val submissionToStartNs = (startedNs - item.submittedNs).coerceAtLeast(0L)
             try {
@@ -115,7 +122,7 @@ class PlaybackEffectQueue(
                         applyExact(item.body, item.snapshot, item.context)
                         synchronized(stateLock) { exactApplied++ }
                     }
-                    is Work.Reconcile -> applyPendingReconciliation(item.batchId)
+                    is Work.Reconcile -> applyPendingReconciliation(item.batchId, item.generation)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -162,7 +169,15 @@ class PlaybackEffectQueue(
                     // a token already queued ahead of the exact command.
                     openReconciliationBatchId = null
                 }
-                work.trySend(Work.Exact(body, snapshot, context, clock.nowNs()))
+                work.trySend(
+                    Work.Exact(
+                        body = body,
+                        snapshot = snapshot,
+                        context = context,
+                        submittedNs = clock.nowNs(),
+                        generation = generation.get(),
+                    )
+                )
             }
             is Classification.Reconcile -> requestReconciliation(snapshot, classification.trigger)
         }
@@ -174,6 +189,7 @@ class PlaybackEffectQueue(
 
     private fun requestReconciliation(snapshot: RoomSnapshot, trigger: Trigger) {
         var batchId = 0L
+        val requestGeneration = generation.get()
         val shouldQueue =
             synchronized(stateLock) {
                 reconciliationSubmitted++
@@ -200,16 +216,20 @@ class PlaybackEffectQueue(
                     true
                 }
             }
-        if (shouldQueue) work.trySend(Work.Reconcile(batchId, clock.nowNs()))
+        if (shouldQueue) {
+            work.trySend(Work.Reconcile(batchId, clock.nowNs(), requestGeneration))
+        }
     }
 
-    private suspend fun applyPendingReconciliation(batchId: Long) {
+    private suspend fun applyPendingReconciliation(batchId: Long, workGeneration: Long) {
+        if (workGeneration != generation.get()) return
         val pending =
             synchronized(stateLock) {
                 val value = pendingReconciliations.remove(batchId)
                 if (openReconciliationBatchId == batchId) openReconciliationBatchId = null
                 value
             } ?: return
+        if (workGeneration != generation.get()) return
 
         if (lastAppliedKey == pending.key) {
             synchronized(stateLock) { reconciliationSkipped++ }
@@ -238,6 +258,16 @@ class PlaybackEffectQueue(
                 failures = failures,
             )
         }
+
+    /** Invalidates queued work from the ended room session without disturbing the worker. */
+    fun resetForSession() {
+        generation.incrementAndGet()
+        synchronized(stateLock) {
+            pendingReconciliations.clear()
+            openReconciliationBatchId = null
+            lastAppliedKey = null
+        }
+    }
 
     fun resetMetrics() =
         synchronized(stateLock) {

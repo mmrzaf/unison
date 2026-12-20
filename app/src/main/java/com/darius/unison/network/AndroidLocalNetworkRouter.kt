@@ -14,6 +14,7 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 
@@ -277,7 +278,7 @@ class AndroidLocalNetworkRouter(
     }
 
     override fun onConnected(route: RoutedSocket, socket: Socket) {
-        val localAddress = socket.localAddress?.takeIf(NetworkAddressPolicy::isAllowed)
+        val localAddress = socket.localAddress?.takeIf(::isUsableLocalAddress)
         activeLocalAddress = localAddress
 
         if (route.routeMode == LocalNetworkRouteMode.NETWORK_BOUND) {
@@ -302,7 +303,7 @@ class AndroidLocalNetworkRouter(
 
     /** Records the LAN selected by an inbound room/control or transfer connection. */
     override fun observeInboundSocket(socket: Socket) {
-        val localAddress = socket.localAddress?.takeIf(NetworkAddressPolicy::isAllowed) ?: return
+        val localAddress = socket.localAddress?.takeIf(::isUsableLocalAddress) ?: return
         activeLocalAddress = localAddress
 
         val network = findNetworkByLocalAddress(localAddress)
@@ -326,8 +327,12 @@ class AndroidLocalNetworkRouter(
      * interface enumeration for hotspot/downstream cases where Android exposes no usable [Network].
      */
     override fun preferredLocalAddress(preferHotspot: Boolean): InetAddress? {
-        activeLocalAddress?.takeIf(NetworkAddressPolicy::isAllowed)?.let { address ->
-            return address
+        val cached = activeLocalAddress
+        if (cached != null) {
+            if (isUsableLocalAddress(cached)) return cached
+            // Drop a stale address after network loss so the address monitor observes null/a new
+            // address instead of advertising an unreachable endpoint forever.
+            activeLocalAddress = null
         }
 
         activeRoomNetwork
@@ -432,6 +437,25 @@ class AndroidLocalNetworkRouter(
 
     private fun networkRoutesTo(network: Network, remoteAddress: InetAddress): Boolean =
         linkProperties(network)?.routes?.any { route -> route.matches(remoteAddress) } == true
+
+    /**
+     * A socket-derived address is only a hint. It must still belong to a live usable local network
+     * (or a present non-loopback interface for hotspot-downstream cases without a Network object).
+     */
+    private fun isUsableLocalAddress(address: InetAddress): Boolean {
+        if (address.isLoopbackAddress || !NetworkAddressPolicy.isAllowed(address)) return false
+        val network = findNetworkByLocalAddress(address)
+        if (network != null) return isLocalNetworkUsable(network)
+        return runCatching {
+                NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().any { candidate ->
+                    candidate.isUp &&
+                        !candidate.isLoopback &&
+                        !candidate.isVirtual &&
+                        candidate.inetAddresses.toList().any { it == address }
+                }
+            }
+            .getOrDefault(false)
+    }
 
     private fun isVpnNetwork(network: Network): Boolean =
         connectivityManager

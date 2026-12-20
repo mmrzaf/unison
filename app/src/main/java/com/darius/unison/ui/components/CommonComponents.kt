@@ -31,7 +31,7 @@ private val SAFE_FILE_NAME_CHARS = Regex("[^a-z0-9._-]+")
 @Composable
 internal fun OperationBanner(
     progress: ImportProgress?,
-    onCancel: () -> Unit,
+    onCancel: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -51,11 +51,13 @@ internal fun OperationBanner(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
-                    onClick = onCancel,
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) {
-                    Text("Cancel")
+                if (onCancel != null) {
+                    TextButton(
+                        onClick = onCancel,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text("Cancel")
+                    }
                 }
             }
             if (progress?.total != null && progress.total > 0) {
@@ -146,6 +148,9 @@ internal fun formatDuration(ms: Long): String {
         "%d:%02d".format(Locale.getDefault(), minutes, seconds)
     }
 }
+
+/** Track duration for lists; unknown duration is not a zero-length track. */
+internal fun formatTrackDuration(ms: Long): String = if (ms <= 0L) "—:—" else formatDuration(ms)
 
 internal fun formatBytes(bytes: Long): String =
     when {

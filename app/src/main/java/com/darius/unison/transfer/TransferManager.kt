@@ -44,6 +44,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
@@ -136,12 +137,44 @@ class TransferManager(
         socket: Socket,
         hello: HandshakeMessage.FileClientHello,
     ) {
+        val request = hello.request
+        // Reject unauthenticated/bogus room or authorization requests before reserving shared
+        // upload capacity, so an unauthenticated LAN host cannot hold upload slots open.
+        if (request.roomId != hello.roomId) {
+            runCatching {
+                HandshakeCodec.write(
+                    socket.getOutputStream(),
+                    HandshakeMessage.Rejected("Room mismatch", HandshakeRejectionCode.WRONG_ROOM),
+                )
+            }
+            runCatching { socket.close() }
+            return
+        }
+        if (
+            authorizations.findMatching(
+                authorizationId = request.authorizationId,
+                roomId = request.roomId,
+                trackId = request.trackId,
+                destinationPeerId = hello.peerId,
+            ) == null
+        ) {
+            runCatching {
+                HandshakeCodec.write(
+                    socket.getOutputStream(),
+                    HandshakeMessage.Rejected(
+                        "Transfer not authorized",
+                        HandshakeRejectionCode.AUTHENTICATION_FAILED,
+                    ),
+                )
+            }
+            runCatching { socket.close() }
+            return
+        }
         // Coordinator admission should already guarantee capacity. Keep a non-blocking transport
         // guard so stale/duplicate sockets fail fast instead of waiting until the client handshake
         // timeout and masquerading as network instability.
         val admitted =
             uploadGate.tryWithPermit(hello.peerId) {
-                val request = hello.request
                 val uploadOperationId = request.requestId
                 activeUploadSockets
                     .getAndUpdate { it + (uploadOperationId to socket) }[uploadOperationId]
@@ -165,16 +198,6 @@ class TransferManager(
                 val uploadTimedOut = AtomicBoolean(false)
                 var watchdog: kotlinx.coroutines.Job? = null
                 try {
-                    if (request.roomId != hello.roomId) {
-                        HandshakeCodec.write(
-                            socket.getOutputStream(),
-                            HandshakeMessage.Rejected(
-                                "Room mismatch",
-                                HandshakeRejectionCode.WRONG_ROOM,
-                            ),
-                        )
-                        return@tryWithPermit
-                    }
                     val authorization =
                         authorizations.findMatching(
                             authorizationId = request.authorizationId,
@@ -644,6 +667,8 @@ class TransferManager(
             )
         var routeAttributes: Map<String, Any?> = transferAttemptAttributes
         var socket: Socket? = null
+        var downloadWatchdog: Job? = null
+        val downloadProgressMs = AtomicLong(0L)
         try {
             require(track.sizeBytes in 1..MAX_TRACK_SIZE_BYTES) { "Unsupported track size" }
             val address =
@@ -705,6 +730,34 @@ class TransferManager(
             socket.connect(InetSocketAddress(address, source.port), 10_000)
             socket.soTimeout = 20_000
             socketProvider.onConnected(route, socket)
+            downloadProgressMs.set(clock.elapsedMs())
+            val watchdogSocket = route.socket
+            downloadWatchdog =
+                scope.launch(dispatcher) {
+                    while (isActive && !watchdogSocket.isClosed) {
+                        delay(UPLOAD_WATCHDOG_INTERVAL_MS)
+                        val nowMs = clock.elapsedMs()
+                        val idleMs = nowMs - downloadProgressMs.get()
+                        if (idleMs > UPLOAD_IDLE_TIMEOUT_MS) {
+                            log.warn(
+                                TAG,
+                                DiagnosticCategory.TRANSFER,
+                                "transfer.download.stalled",
+                                attributes =
+                                    routeAttributes +
+                                        mapOf(
+                                            "track.id" to track.trackId.value.take(12),
+                                            "peer.id" to source.peerId.value.take(12),
+                                            "transfer.last_progress_age_ms" to idleMs,
+                                            "operation.duration_ms" to
+                                                (nowMs - downloadStartedMs).coerceAtLeast(0L),
+                                        ),
+                            )
+                            runCatching { watchdogSocket.close() }
+                            break
+                        }
+                    }
+                }
             log.debug(
                 TAG,
                 DiagnosticCategory.TRANSFER,
@@ -816,6 +869,7 @@ class TransferManager(
                 check(header.acceptedOffset == offset) { "Resume offset rejected" }
 
                 phase = "BODY"
+                downloadProgressMs.set(clock.elapsedMs())
                 onProgress(
                     TransferProgress(
                         track.trackId,
@@ -843,6 +897,7 @@ class TransferManager(
                                 input = authenticatedInput,
                             ) { total ->
                                 val now = clock.elapsedMs()
+                                downloadProgressMs.set(now)
                                 if (now - lastReport >= 250 || total == track.sizeBytes) {
                                     onProgress(
                                         TransferProgress(
@@ -943,9 +998,12 @@ class TransferManager(
             )
             throw TransferStageException(phase, error)
         } finally {
-            socket?.let { connected ->
-                cancellationRegistry.detachSocket(track.trackId, connected)
-                runCatching { connected.close() }
+            withContext(NonCancellable) {
+                downloadWatchdog?.cancelAndJoin()
+                socket?.let { connected ->
+                    cancellationRegistry.detachSocket(track.trackId, connected)
+                    runCatching { connected.close() }
+                }
             }
         }
     }

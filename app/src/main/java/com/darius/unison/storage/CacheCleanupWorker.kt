@@ -17,14 +17,22 @@ class CacheCleanupWorker(
     private val store: ManagedFileStore,
     private val roomActive: () -> Boolean,
     private val log: DiagnosticLog,
+    private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result =
         try {
             if (roomActive()) return Result.success()
             val now = System.currentTimeMillis()
-            val referencedTrackIds =
-                database.trackSourceDao().referencedTrackIds().mapTo(hashSetOf(), ::TrackId)
-            store.cleanupPendingDeletes(MAX_PENDING_DELETES_PER_RUN, referencedTrackIds)
+            var pendingCleaned = 0
+            for (trackId in store.pendingDeleteTrackIds()) {
+                if (pendingCleaned >= MAX_PENDING_DELETES_PER_RUN) break
+                sourceMutations.withTrack(trackId) {
+                    val referenced = database.trackSourceDao().countForTrack(trackId.value) > 0
+                    if (store.cleanupPendingDelete(trackId, protected = referenced)) {
+                        pendingCleaned++
+                    }
+                }
+            }
             store.cleanupAbandonedFiles(now - STALE_PARTIAL_AGE_MS, MAX_TEMPORARY_FILES_PER_RUN)
 
             // Cleanup validates metadata (presence and size) only. Cryptographic verification
@@ -39,18 +47,24 @@ class CacheCleanupWorker(
                 page.forEach { source -> dropSourceIfFileMissing(source) }
             }
 
-            val referenced = database.trackSourceDao().referencedTrackIds().toHashSet()
             store
                 .storedTrackFiles()
                 .asSequence()
-                .filter { (trackId, file) ->
-                    trackId.value !in referenced &&
-                        !store.isLeased(trackId) &&
-                        file.lastModified() in 1 until now - STALE_PARTIAL_AGE_MS
+                .filter { (_, file) ->
+                    file.lastModified() in 1 until now - STALE_PARTIAL_AGE_MS
                 }
                 .take(MAX_ORPHAN_FILES_PER_RUN)
                 .map { it.key }
-                .forEach(store::delete)
+                .forEach { trackId ->
+                    sourceMutations.withTrack(trackId) {
+                        if (
+                            database.trackSourceDao().countForTrack(trackId.value) == 0 &&
+                                !store.isLeased(trackId)
+                        ) {
+                            store.delete(trackId)
+                        }
+                    }
+                }
 
             afterSourceId = ""
             while (true) {
@@ -79,30 +93,35 @@ class CacheCleanupWorker(
 
     private suspend fun dropSourceIfFileMissing(source: TrackSourceEntity) {
         val trackId = TrackId(source.trackId)
-        if (store.isLeased(trackId)) return
-        val expectedSize = database.trackDao().get(source.trackId)?.sizeBytes
-        if (store.hasStoredFile(trackId, expectedSize)) return
-        database.withTransaction {
-            database.trackSourceDao().get(source.sourceId)?.let {
-                database.trackSourceDao().delete(it)
-            }
-            if (database.trackSourceDao().countForTrack(source.trackId) == 0) {
-                database.trackDao().delete(source.trackId)
+        sourceMutations.withTrack(trackId) {
+            if (store.isLeased(trackId)) return@withTrack
+            val expectedSize = database.trackDao().get(source.trackId)?.sizeBytes
+            if (store.hasStoredFile(trackId, expectedSize)) return@withTrack
+            database.withTransaction {
+                database.trackSourceDao().get(source.sourceId)?.let {
+                    database.trackSourceDao().delete(it)
+                }
+                if (database.trackSourceDao().countForTrack(source.trackId) == 0) {
+                    database.trackDao().delete(source.trackId)
+                }
             }
         }
     }
 
     private suspend fun expireSource(candidate: TrackSourceEntity, now: Long) {
-        var deleteBytes = false
-        database.withTransaction {
-            val current =
-                database.trackSourceDao().get(candidate.sourceId) ?: return@withTransaction
-            if (current.expiresAt == null || current.expiresAt > now) return@withTransaction
-            database.trackSourceDao().delete(current)
-            deleteBytes = database.trackSourceDao().countForTrack(current.trackId) == 0
-            if (deleteBytes) database.trackDao().delete(current.trackId)
+        val trackId = TrackId(candidate.trackId)
+        sourceMutations.withTrack(trackId) {
+            var deleteBytes = false
+            database.withTransaction {
+                val current =
+                    database.trackSourceDao().get(candidate.sourceId) ?: return@withTransaction
+                if (current.expiresAt == null || current.expiresAt > now) return@withTransaction
+                database.trackSourceDao().delete(current)
+                deleteBytes = database.trackSourceDao().countForTrack(current.trackId) == 0
+                if (deleteBytes) database.trackDao().delete(current.trackId)
+            }
+            if (deleteBytes) store.requestDelete(trackId)
         }
-        if (deleteBytes) store.requestDelete(TrackId(candidate.trackId))
     }
 
     private companion object {

@@ -27,16 +27,20 @@ internal sealed interface RoomEvent {
         /** Issued at ordered command ingress so later destructive commands can invalidate it. */
         val queuePreparationTicket: QueuePreparationFence.Ticket? = null,
         val completion: CompletableDeferred<Unit>,
+        /** Session generation at ingress for session-bound commands; null for lobby commands. */
+        val sessionGeneration: Long? = null,
     ) : RoomEvent
 
     data class LocalTransportSubmitted(
         val command: AppCommand.Transport,
         val completion: CompletableDeferred<Unit>,
+        val sessionGeneration: Long? = null,
     ) : RoomEvent
 
     data class LocalTransportSuperseded(
         val command: AppCommand.Transport,
         val completion: CompletableDeferred<Unit>,
+        val sessionGeneration: Long? = null,
     ) : RoomEvent
 
     data class NetworkEnvelopeReceived(

@@ -81,7 +81,9 @@ class ManagedFileStore(filesDir: File) {
         }
         if (expectedSize != null && file.length() != expectedSize) {
             verificationCache.remove(trackId)
-            discardCorruptFinal(trackId, file)
+            discardCorruptFinal(trackId, file) { candidate ->
+                candidate.isFile && candidate.length() != expectedSize
+            }
             return false
         }
         val stamp = runCatching { verificationStamp(file) }.getOrNull() ?: return false
@@ -91,7 +93,11 @@ class ManagedFileStore(filesDir: File) {
             verificationCache[trackId] = stamp
         } else {
             verificationCache.remove(trackId)
-            discardCorruptFinal(trackId, file)
+            // A repair/replacement may have committed while this probe was hashing the old file.
+            // Delete only the exact failed snapshot; never the freshly repaired path.
+            discardCorruptFinal(trackId, file) { candidate ->
+                runCatching { verificationStamp(candidate) }.getOrNull() == stamp
+            }
         }
         return valid
     }
@@ -169,13 +175,16 @@ class ManagedFileStore(filesDir: File) {
     private fun commitLock(trackId: TrackId): Any =
         commitLocks[(trackId.value.hashCode() and Int.MAX_VALUE) % commitLocks.size]
 
-    private fun discardCorruptFinal(trackId: TrackId, file: File) {
+    private fun discardCorruptFinal(
+        trackId: TrackId,
+        file: File,
+        stillInvalid: (File) -> Boolean,
+    ) {
         if (isLeased(trackId)) return
         synchronized(commitLock(trackId)) {
-            if (!isLeased(trackId)) {
-                verificationCache.remove(trackId)
-                file.delete()
-            }
+            if (isLeased(trackId) || !stillInvalid(file)) return
+            verificationCache.remove(trackId)
+            file.delete()
         }
     }
 
@@ -430,7 +439,10 @@ class ManagedFileStore(filesDir: File) {
         var removed = 0
         root.walkTopDown().filter(File::isFile).forEach { file ->
             if (removed >= maxFiles) return removed
-            val temporary = file.name.startsWith("staging-") || file.name.endsWith(".part")
+            val temporary =
+                file.name.startsWith("staging-") ||
+                    file.name.endsWith(".part") ||
+                    (file.name.startsWith("commit-") && file.name.endsWith(".tmp"))
             val partialTrackId =
                 file.name.removeSuffix(".part").takeIf(TRACK_ID_PATTERN::matches)?.let(::TrackId)
             val protected = partialTrackId?.let(::isLeased) == true
@@ -490,6 +502,18 @@ class ManagedFileStore(filesDir: File) {
      * Crash-recovery cleanup for durable delete markers. [protectedTrackIds] are current managed DB
      * references and therefore cancel an obsolete marker instead of deleting live content.
      */
+    fun cleanupPendingDelete(trackId: TrackId, protected: Boolean): Boolean {
+        val completed =
+            synchronized(commitLock(trackId)) {
+                when {
+                    protected -> pendingDeleteFile(trackId).delete()
+                    isLeasedLocked(trackId) -> false
+                    else -> completePendingDeleteLocked(trackId)
+                }
+            }
+        return completed
+    }
+
     fun cleanupPendingDeletes(
         maxFiles: Int = Int.MAX_VALUE,
         protectedTrackIds: Set<TrackId> = emptySet(),
@@ -498,15 +522,8 @@ class ManagedFileStore(filesDir: File) {
         var resolved = 0
         for (trackId in pendingDeleteTrackIds()) {
             if (resolved >= maxFiles) break
-            val completed =
-                synchronized(commitLock(trackId)) {
-                    when {
-                        trackId in protectedTrackIds -> pendingDeleteFile(trackId).delete()
-                        isLeasedLocked(trackId) -> false
-                        else -> completePendingDeleteLocked(trackId)
-                    }
-                }
-            if (completed) resolved++
+            val protected = trackId in protectedTrackIds
+            if (cleanupPendingDelete(trackId, protected)) resolved++
         }
         return resolved
     }

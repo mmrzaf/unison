@@ -343,7 +343,7 @@ fun UnisonApp(viewModel: MainViewModel) {
                                             listOfNotNull(
                                                     candidate.artist?.takeIf(String::isNotBlank),
                                                     candidate.album?.takeIf(String::isNotBlank),
-                                                    formatDuration(candidate.durationMs),
+                                                    formatTrackDuration(candidate.durationMs),
                                                 )
                                                 .joinToString(" • "),
                                             maxLines = 2,
@@ -583,7 +583,7 @@ fun UnisonApp(viewModel: MainViewModel) {
             if (ui.busy) {
                 OperationBanner(
                     progress = ui.importProgress,
-                    onCancel = viewModel::cancelImport,
+                    onCancel = ui.importProgress?.let { { viewModel.cancelImport() } },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }

@@ -229,7 +229,7 @@ internal fun AllMusicScreen(
                                 Text(
                                     listOfNotNull(
                                             track.artist?.takeIf(String::isNotBlank),
-                                            formatDuration(track.durationMs),
+                                            formatTrackDuration(track.durationMs),
                                         )
                                         .joinToString(" · "),
                                     maxLines = 1,

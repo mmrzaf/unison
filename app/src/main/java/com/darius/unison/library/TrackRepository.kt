@@ -19,6 +19,7 @@ import com.darius.unison.storage.ManagedFileLeaseReason
 import com.darius.unison.storage.ManagedFileStore
 import com.darius.unison.storage.TrackEntity
 import com.darius.unison.storage.TrackSourceEntity
+import com.darius.unison.storage.TrackSourceMutationGate
 import com.darius.unison.storage.UnisonDatabase
 import com.darius.unison.util.AudioMimePolicy
 import com.darius.unison.util.DiagnosticCategory
@@ -51,6 +52,7 @@ internal constructor(
     private val fileStore: ManagedFileStore,
     private val log: DiagnosticLog,
     availableStorageBytes: (() -> Long)? = null,
+    private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
 ) : TrackStore {
     private val importStorageGate =
         ImportStorageGate(
@@ -157,10 +159,11 @@ internal constructor(
         return trackIds.mapNotNull(byId::get)
     }
 
-    override suspend fun hasVerifiedSource(trackId: TrackId): Boolean {
-        val expectedSize = database.trackDao().get(trackId.value)?.sizeBytes
-        return verifiedManagedFile(trackId, expectedSize) != null
-    }
+    override suspend fun hasVerifiedSource(trackId: TrackId): Boolean =
+        withContext(Dispatchers.IO) {
+            val expectedSize = database.trackDao().get(trackId.value)?.sizeBytes
+            verifiedManagedFile(trackId, expectedSize) != null
+        }
 
     override suspend fun requireReadableFile(trackId: TrackId): File? =
         withContext(Dispatchers.IO) {
@@ -197,50 +200,52 @@ internal constructor(
         retentionPolicy: RetentionPolicy,
     ) {
         val normalized = normalizeDescriptor(descriptor)
-        val publicationLease =
-            fileStore.acquireLease(
-                normalized.trackId,
-                ManagedFileLeaseReason.REFERENCE_PUBLICATION,
-            )
-        try {
-            check(
-                fileStore.hasVerified(
+        sourceMutations.withTrack(normalized.trackId) {
+            val publicationLease =
+                fileStore.acquireLease(
                     normalized.trackId,
-                    normalized.sizeBytes,
+                    ManagedFileLeaseReason.REFERENCE_PUBLICATION,
                 )
-            ) {
-                "Managed audio is missing or incomplete"
-            }
-            val now = System.currentTimeMillis()
-            database.withTransaction {
-                upsertTrack(normalized, now)
-                val sourceId = "managed:${normalized.trackId.value}"
-                val existing = database.trackSourceDao().get(sourceId)
-                val effectiveRetention =
-                    strongerRetention(
-                        existing?.retentionPolicy?.let(::retentionPolicyOrNull),
-                        retentionPolicy,
+            try {
+                check(
+                    fileStore.hasVerified(
+                        normalized.trackId,
+                        normalized.sizeBytes,
                     )
-                database
-                    .trackSourceDao()
-                    .upsert(
-                        TrackSourceEntity(
-                            sourceId = sourceId,
-                            trackId = normalized.trackId.value,
-                            retentionPolicy = effectiveRetention.name,
-                            verified = true,
-                            lastVerifiedAt = now,
-                            expiresAt = effectiveRetention.expiryFrom(now),
+                ) {
+                    "Managed audio is missing or incomplete"
+                }
+                val now = System.currentTimeMillis()
+                database.withTransaction {
+                    upsertTrack(normalized, now)
+                    val sourceId = "managed:${normalized.trackId.value}"
+                    val existing = database.trackSourceDao().get(sourceId)
+                    val effectiveRetention =
+                        strongerRetention(
+                            existing?.retentionPolicy?.let(::retentionPolicyOrNull),
+                            retentionPolicy,
                         )
-                    )
+                    database
+                        .trackSourceDao()
+                        .upsert(
+                            TrackSourceEntity(
+                                sourceId = sourceId,
+                                trackId = normalized.trackId.value,
+                                retentionPolicy = effectiveRetention.name,
+                                verified = true,
+                                lastVerifiedAt = now,
+                                expiresAt = effectiveRetention.expiryFrom(now),
+                            )
+                        )
+                }
+                fileStore.cancelPendingDelete(normalized.trackId)
+                check(database.trackSourceDao().countForTrack(normalized.trackId.value) > 0) {
+                    fileStore.requestDelete(normalized.trackId)
+                    "Managed registration was superseded by deletion"
+                }
+            } finally {
+                publicationLease.close()
             }
-            fileStore.cancelPendingDelete(normalized.trackId)
-            check(database.trackSourceDao().countForTrack(normalized.trackId.value) > 0) {
-                fileStore.requestDelete(normalized.trackId)
-                "Managed registration was superseded by deletion"
-            }
-        } finally {
-            publicationLease.close()
         }
     }
 
@@ -344,6 +349,12 @@ internal constructor(
     }
 
     suspend fun deleteTemporary(trackId: TrackId) {
+        withContext(Dispatchers.IO) {
+            sourceMutations.withTrack(trackId) { deleteTemporarySources(trackId) }
+        }
+    }
+
+    private suspend fun deleteTemporarySources(trackId: TrackId) {
         var deleteManagedBytes = false
         database.withTransaction {
             val sourceDao = database.trackSourceDao()
@@ -373,17 +384,10 @@ internal constructor(
                 val candidates = page.filterNot(excluded::contains)
                 if (candidates.isEmpty()) continue
 
-                val managedFilesToDelete = mutableListOf<TrackId>()
-                database.withTransaction {
-                    val sourceDao = database.trackSourceDao()
-                    sourceDao.deleteTemporaryForTracks(candidates)
-                    val remaining = sourceDao.remainingTrackIds(candidates).toHashSet()
-                    val tracksWithoutSources = candidates.filterNot(remaining::contains)
-                    if (tracksWithoutSources.isNotEmpty())
-                        database.trackDao().deleteMany(tracksWithoutSources)
-                    tracksWithoutSources.mapTo(managedFilesToDelete, ::TrackId)
+                candidates.forEach { trackIdValue ->
+                    val trackId = TrackId(trackIdValue)
+                    sourceMutations.withTrack(trackId) { deleteTemporarySources(trackId) }
                 }
-                managedFilesToDelete.forEach(fileStore::requestDelete)
                 removed += candidates.size
             }
             removed
@@ -391,37 +395,41 @@ internal constructor(
 
     private suspend fun reconcilePendingDeleteWithManagedReference(trackId: TrackId) {
         if (!fileStore.isDeletePending(trackId)) return
-        val publicationLease =
-            fileStore.acquireLease(trackId, ManagedFileLeaseReason.REFERENCE_PUBLICATION)
-        try {
-            if (database.trackSourceDao().countForTrack(trackId.value) > 0) {
-                fileStore.cancelPendingDelete(trackId)
-                if (database.trackSourceDao().countForTrack(trackId.value) == 0) {
-                    fileStore.requestDelete(trackId)
+        sourceMutations.withTrack(trackId) {
+            if (!fileStore.isDeletePending(trackId)) return@withTrack
+            val publicationLease =
+                fileStore.acquireLease(trackId, ManagedFileLeaseReason.REFERENCE_PUBLICATION)
+            try {
+                if (database.trackSourceDao().countForTrack(trackId.value) > 0) {
+                    fileStore.cancelPendingDelete(trackId)
+                    if (database.trackSourceDao().countForTrack(trackId.value) == 0) {
+                        fileStore.requestDelete(trackId)
+                    }
                 }
+            } finally {
+                publicationLease.close()
             }
-        } finally {
-            publicationLease.close()
         }
     }
 
-    private suspend fun verifiedManagedFile(trackId: TrackId, expectedSize: Long?): File? {
-        val file = fileStore.finalFile(trackId)
-        if (fileStore.hasVerified(trackId, expectedSize)) return file
-        val managedSourceId = "managed:${trackId.value}"
-        var deleteManagedBytes = false
-        database.withTransaction {
-            val trackSourceDao = database.trackSourceDao()
+    private suspend fun verifiedManagedFile(trackId: TrackId, expectedSize: Long?): File? =
+        sourceMutations.withTrack(trackId) {
+            val file = fileStore.finalFile(trackId)
+            if (fileStore.hasVerified(trackId, expectedSize)) return@withTrack file
+            val managedSourceId = "managed:${trackId.value}"
+            var deleteManagedBytes = false
+            database.withTransaction {
+                val trackSourceDao = database.trackSourceDao()
 
-            trackSourceDao.get(managedSourceId)?.let { source ->
-                trackSourceDao.delete(source)
+                trackSourceDao.get(managedSourceId)?.let { source ->
+                    trackSourceDao.delete(source)
+                }
+                deleteManagedBytes = trackSourceDao.countForTrack(trackId.value) == 0
+                if (deleteManagedBytes) database.trackDao().delete(trackId.value)
             }
-            deleteManagedBytes = trackSourceDao.countForTrack(trackId.value) == 0
-            if (deleteManagedBytes) database.trackDao().delete(trackId.value)
+            if (deleteManagedBytes) fileStore.requestDelete(trackId)
+            null
         }
-        if (deleteManagedBytes) fileStore.requestDelete(trackId)
-        return null
-    }
 
     private fun strongerRetention(
         existing: RetentionPolicy?,

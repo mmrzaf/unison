@@ -6,6 +6,7 @@ import com.darius.unison.library.PersistedUriPermissionManager
 import com.darius.unison.library.PlaylistRepository
 import com.darius.unison.library.TrackRepository
 import com.darius.unison.storage.ManagedFileStore
+import com.darius.unison.storage.TrackSourceMutationGate
 import com.darius.unison.storage.UnisonDatabase
 import com.darius.unison.storage.UnisonWorkerFactory
 
@@ -13,6 +14,7 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val database = UnisonDatabase.create(appContext)
     val fileStore = ManagedFileStore(appContext.filesDir)
+    val sourceMutations = TrackSourceMutationGate()
     val diagnostics = androidDiagnosticLog(appContext)
     val settings = UnisonSettings(appContext, diagnostics)
     val roomStore = RoomStore()
@@ -22,9 +24,17 @@ class AppContainer(context: Context) {
             fileStore,
             roomActive = { roomStore.structure.value.snapshot != null },
             log = diagnostics,
+            sourceMutations = sourceMutations,
         )
     val roomCommandBus = RoomCommandBus()
-    val trackRepository = TrackRepository(appContext, database, fileStore, diagnostics)
+    val trackRepository =
+        TrackRepository(
+            appContext,
+            database,
+            fileStore,
+            diagnostics,
+            sourceMutations = sourceMutations,
+        )
     val playlistRepository = PlaylistRepository(database, trackRepository)
     val persistedUriPermissions = PersistedUriPermissionManager(appContext.contentResolver)
     val importManager = ImportManager(appContext, trackRepository, playlistRepository)

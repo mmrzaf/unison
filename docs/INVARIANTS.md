@@ -23,6 +23,12 @@ protocol code should preserve them or explicitly change the product contract.
   and are interpreted against current state when consumed; they are not historical session results.
 - A stale result is discarded as ordinary superseded work. It must not cancel or terminate the
   persistent room actor.
+- The actor never suspends on its own bounded inbound event channel; actor-side self-posts use the
+  non-suspending path.
+- Local commands, transport intents and queued playback effects carry the session generation at
+  ingress. Work from an ended generation cannot mutate the lobby or a successor room.
+- Connection end-of-stream is a close: the transport notifies the owner and releases pending work
+  instead of leaving a silent reader.
 - A successfully authenticated inbound control connection may enter canonical state only while the
   exact room ID and session generation captured at final admission are still current.
 - A remote envelope may affect replay state, peer liveness, or room state only while the exact
@@ -55,53 +61,56 @@ protocol code should preserve them or explicitly change the product contract.
 22. Publication of a legitimate managed reference blocks deletion without blocking corruption repair or
     verified replacement. Successful publication reconciles any pending deletion while that publication
     lease is held; a later logical delete creates a new deletion obligation.
+23. Per-track reference publication and deletion decisions are serialized; a stale deletion
+    obligation cannot remove bytes published by a later logical reference. Corrupt-file cleanup
+    deletes only the exact failing snapshot and never a freshly repaired replacement.
 
 ## Playback and synchronization
 
-23. `PlayerExecutor` is the only Media3 mutation authority.
-24. Wrong item/play-state/revision is repaired before position drift.
-25. Unexecutable canonical media is waited on, not repeatedly forced into Media3.
-26. Long scheduled commands re-evaluate changing clock mapping before execution.
-27. Once room and player state are correct, reconciliation becomes quiet.
-28. Transfer load must not become the owner of control/playback timing.
-29. A final item that paused because of a genuine natural terminal boundary has one canonical replay
+24. `PlayerExecutor` is the only Media3 mutation authority.
+25. Wrong item/play-state/revision is repaired before position drift.
+26. Unexecutable canonical media is waited on, not repeatedly forced into Media3.
+27. Long scheduled commands re-evaluate changing clock mapping before execution.
+28. Once room and player state are correct, reconciliation becomes quiet.
+29. Transfer load must not become the owner of control/playback timing.
+30. A final item that paused because of a genuine natural terminal boundary has one canonical replay
     meaning: a subsequent Play restarts that item at position 0. A manual seek to the media duration is
     not equivalent to a terminal natural boundary.
-30. One physical natural media boundary is attributed to the item that actually ended and produces at
+31. One physical natural media boundary is attributed to the item that actually ended and produces at
     most one boundary revision, independent of Media3 callback ordering.
-31. On Android API 30-32, inability to query the actual active media route is represented as `UNKNOWN`;
+32. On Android API 30-32, inability to query the actual active media route is represented as `UNKNOWN`;
     connected-device inventory is never promoted into a confident active route.
-32. MediaSession advertises only commands that Unison can translate faithfully into canonical room
+33. MediaSession advertises only commands that Unison can translate faithfully into canonical room
     behavior.
 
 ## Lifecycle and resources
 
-33. Explicit app/task leave ends that phone's room session and synchronized playback.
-34. Unrecoverable coordinator/network loss ends the room truthfully; no zombie room remains.
-35. Leaving/ending releases transfer work, sockets, scheduled commands, locks, hotspot ownership, and
+34. Explicit app/task leave ends that phone's room session and synchronized playback.
+35. Unrecoverable coordinator/network loss ends the room truthfully; no zombie room remains.
+36. Leaving/ending releases transfer work, sockets, scheduled commands, locks, hotspot ownership, and
     session jobs.
-36. Queues, retries, diagnostics, sockets, and jobs remain bounded.
+37. Queues, retries, diagnostics, sockets, and jobs remain bounded.
 
 ## Security and privacy
 
-37. Protocol 1 is strict: no negotiation/fallback decoder or unknown-field compatibility path.
-38. First admission, reconnect, and file transfer are authenticated for their explicit purpose.
-39. Received content is never trusted by filename/metadata; SHA-256 identity is authoritative.
-40. Diagnostics never persist raw room secrets, PINs, authorization tokens/proofs, content URIs, or
+38. Protocol 1 is strict: no negotiation/fallback decoder or unknown-field compatibility path.
+39. First admission, reconnect, and file transfer are authenticated for their explicit purpose.
+40. Received content is never trusted by filename/metadata; SHA-256 identity is authoritative.
+41. Diagnostics never persist raw room secrets, PINs, authorization tokens/proofs, content URIs, or
     private application paths.
-41. Unison remains local-only: no hosted runtime, analytics, account, advertising, or cloud relay.
-42. A participant endpoint may advertise a transfer port, but its canonical host address is derived
+42. Unison remains local-only: no hosted runtime, analytics, account, advertising, or cloud relay.
+43. A participant endpoint may advertise a transfer port, but its canonical host address is derived
     from the authenticated control socket; an admitted peer cannot redirect transfers to another LAN host.
-43. Under sustained lower-priority control traffic, guaranteed canonical messages and clock traffic are
+44. Under sustained lower-priority control traffic, guaranteed canonical messages and clock traffic are
     not starved. Priority is a bounded-latency/no-starvation contract; simultaneous-ready messages do not
     require a mathematically total arrival order.
-44. The room-code SRP arithmetic remains covered by a published SRP-6a conformance vector. JVM
+45. The room-code SRP arithmetic remains covered by a published SRP-6a conformance vector. JVM
     modular exponentiation is not claimed to be constant-time; that residual limitation is explicit in the
     1.2 security review and must not be "fixed" with unaudited custom cryptography.
 
 ## Transport
 
-45. A terminal control message (leaving a room) is written to the transport before its connection is
+46. A terminal control message (leaving a room) is written to the transport before its connection is
     closed; no sleep or retry window substitutes for that acknowledgement.
 
 ## Engineering rule

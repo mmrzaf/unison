@@ -49,6 +49,9 @@ internal class LocalPlaybackSyncController(
         ) : TickResult
 
         data class Reacquiring(val reason: String) : TickResult
+
+        /** An exact transport owns the player; do not evaluate or record a correction. */
+        data object AwaitingTransport : TickResult
     }
 
     val tuning: PlaybackSyncTuning
@@ -72,6 +75,7 @@ internal class LocalPlaybackSyncController(
         coordinator: Boolean,
         connected: Boolean,
     ): TickResult {
+        if (playerExecutor.hasPendingTransport) return TickResult.AwaitingTransport
         val sample = player.samplePlayback()
         val canonical = playbackSession.canonicalForTick(snapshot, coordinator)
         if (playbackSession.observeOutputRoute(sample.outputRoute)) {
@@ -213,24 +217,31 @@ internal class LocalPlaybackSyncController(
     }
 
     private suspend fun applyDecision(decision: PlaybackSyncDecision, actualSpeed: Float) {
-        when (val action = decision.action) {
-            is SyncAction.SetSpeed -> applySpeedTarget(action.speed, actualSpeed)
-            is SyncAction.Seek -> {
-                applySpeedTarget(decision.baselineSpeed, actualSpeed)
-                playerExecutor.synchronize { seekTo(action.positionMs) }
+        val applied =
+            when (val action = decision.action) {
+                is SyncAction.SetSpeed -> applySpeedTarget(action.speed, actualSpeed)
+                is SyncAction.Seek -> {
+                    val speedApplied = applySpeedTarget(decision.baselineSpeed, actualSpeed)
+                    val seekApplied = playerExecutor.synchronize { seekTo(action.positionMs) }
+                    speedApplied && seekApplied
+                }
+                is SyncAction.Hold -> applySpeedTarget(action.baselineSpeed, actualSpeed)
             }
-            is SyncAction.Hold -> applySpeedTarget(action.baselineSpeed, actualSpeed)
+        if (!applied) {
+            // The player mutation was declined (a transport took ownership in the tiny window
+            // after the pre-check). Discard the recorded seek cooldown / speed gate advancement.
+            synchronization.reset(preserveLearnedBaseline = true)
         }
     }
 
-    private suspend fun applySpeedTarget(targetSpeed: Float, actualSpeed: Float) {
-        synchronization
-            .selectSpeed(
+    private suspend fun applySpeedTarget(targetSpeed: Float, actualSpeed: Float): Boolean {
+        val selected =
+            synchronization.selectSpeed(
                 requestedSpeed = targetSpeed,
                 actualSpeed = actualSpeed,
                 nowNs = clock.nowNs(),
-            )
-            ?.let { selected -> playerExecutor.synchronize { setPlaybackSpeed(selected) } }
+            ) ?: return true
+        return playerExecutor.synchronize { setPlaybackSpeed(selected) }
     }
 
     private suspend fun normalizeSpeed() {

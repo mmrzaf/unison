@@ -167,6 +167,25 @@ class ManagedFileStoreTest {
     }
 
     @Test
+    fun cleanupAbandonedFilesRemovesFallbackCommitTemps() = runBlocking {
+        val root = createTempDirectory("unison-store-").toFile()
+        try {
+            val store = ManagedFileStore(root)
+            val temp =
+                java.io.File(root, "tracks/ab/commit-crashed.tmp").apply {
+                    parentFile?.mkdirs()
+                    writeBytes(ByteArray(16))
+                    setLastModified(1L)
+                }
+
+            assertEquals(1, store.cleanupAbandonedFiles(2L))
+            assertFalse(temp.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun activeTransferLeaseProtectsStalePartialFromCleanup() = runBlocking {
         val root = createTempDirectory("unison-store-").toFile()
         try {

@@ -150,6 +150,7 @@ class ClockSyncEngine(
     val uncertaintyNs: Long
         get() = estimate().uncertaintyNs
 
+    @Synchronized
     fun createPing(): PendingPing {
         val ping = PendingPing(UUID.randomUUID().toString(), clock.nowNs())
         pending[ping.pingId] = ping.localSendNs
@@ -157,6 +158,7 @@ class ClockSyncEngine(
         return ping
     }
 
+    @Synchronized
     fun recordPong(
         pingId: String,
         echoedGuestSendNs: Long,
@@ -266,6 +268,7 @@ class ClockSyncEngine(
         )
     }
 
+    @Synchronized
     fun reset() {
         pending.clear()
         samples.clear()
