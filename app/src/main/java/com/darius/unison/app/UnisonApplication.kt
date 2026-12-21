@@ -58,6 +58,22 @@ class UnisonApplication : Application(), Configuration.Provider {
                 )
             }
             try {
+                CacheCleanupWorker.cleanupLinkedOrphans(
+                    appContainer.database,
+                    appContainer.fileStore,
+                    appContainer.sourceMutations,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                appContainer.diagnostics.warn(
+                    "UnisonApplication",
+                    DiagnosticCategory.STORAGE,
+                    "storage.linked_orphan_cleanup_failed",
+                    throwable = error,
+                )
+            }
+            try {
                 val identity = appContainer.settings.ensureIdentity()
                 appContainer.roomStore.updateStructure { it.copy(localIdentity = identity) }
             } catch (cancelled: CancellationException) {

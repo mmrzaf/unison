@@ -8,6 +8,8 @@ import com.darius.unison.model.TrackId
 import com.darius.unison.util.DiagnosticCategory
 import com.darius.unison.util.DiagnosticLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Removes expired temporary sources in bounded batches and never competes with an active room. */
 class CacheCleanupWorker(
@@ -36,6 +38,7 @@ class CacheCleanupWorker(
                 }
             }
             store.cleanupAbandonedFiles(now - STALE_PARTIAL_AGE_MS, MAX_TEMPORARY_FILES_PER_RUN)
+            cleanupLinkedOrphans(database, store, sourceMutations)
 
             // Cleanup validates metadata (presence and size) only. Cryptographic verification
             // happens at import, transfer completion, and first playback after a change, not in a
@@ -130,13 +133,42 @@ class CacheCleanupWorker(
         }
     }
 
-    private companion object {
-        const val TAG = "CacheCleanupWorker"
-        const val STALE_PARTIAL_AGE_MS = 48L * 60 * 60 * 1000
-        const val MAX_RETRY_ATTEMPTS = 3
-        const val DATABASE_PAGE_SIZE = 250
-        const val MAX_ORPHAN_FILES_PER_RUN = 100
-        const val MAX_TEMPORARY_FILES_PER_RUN = 250
-        const val MAX_PENDING_DELETES_PER_RUN = 250
+    companion object {
+        private const val TAG = "CacheCleanupWorker"
+        private const val STALE_PARTIAL_AGE_MS = 48L * 60 * 60 * 1000
+        private const val MAX_RETRY_ATTEMPTS = 3
+        private const val DATABASE_PAGE_SIZE = 250
+        private const val MAX_ORPHAN_FILES_PER_RUN = 100
+        private const val MAX_TEMPORARY_FILES_PER_RUN = 250
+        private const val MAX_PENDING_DELETES_PER_RUN = 250
+
+        /**
+         * Removes managed files whose track now has only a linked source. Publication holds a lease
+         * and the per-track mutation gate, so a recent copy cannot be deleted while it is in use.
+         */
+        internal suspend fun cleanupLinkedOrphans(
+            database: UnisonDatabase,
+            store: ManagedFileStore,
+            sourceMutations: TrackSourceMutationGate,
+            maxFiles: Int = 100,
+        ) =
+            withContext(Dispatchers.IO) {
+                val linkedTrackIds = database.trackSourceDao().linkedTrackIds().toHashSet()
+                if (linkedTrackIds.isEmpty()) return@withContext
+                var removed = 0
+                for ((trackId, _) in store.storedTrackFiles()) {
+                    if (removed >= maxFiles) break
+                    if (trackId.value !in linkedTrackIds) continue
+                    sourceMutations.withTrack(trackId) {
+                        if (
+                            database.trackSourceDao().countManagedForTrack(trackId.value) == 0 &&
+                                !store.isLeased(trackId) &&
+                                store.delete(trackId)
+                        ) {
+                            removed++
+                        }
+                    }
+                }
+            }
     }
 }
