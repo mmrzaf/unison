@@ -24,8 +24,10 @@ import com.darius.unison.protocol.PROTOCOL_VERSION
 import com.darius.unison.protocol.TransferFailureBlame
 import com.darius.unison.protocol.TransferFailureCode
 import com.darius.unison.protocol.TransferFailureStage
+import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.room.port.TrackStore
 import com.darius.unison.room.port.TransferPort
+import com.darius.unison.room.port.managedPlaybackSource
 import com.darius.unison.storage.ManagedFileLeaseReason
 import com.darius.unison.storage.ManagedFileStore
 import com.darius.unison.util.DiagnosticCategory
@@ -84,7 +86,7 @@ class TransferManager(
     private val socketProvider: LocalNetworkSocketProvider,
     private val retentionPolicyProvider: suspend () -> RetentionPolicy,
     private val onProgress: (TransferProgress) -> Unit,
-    private val onCompleted: suspend (TrackDescriptor, File) -> Unit,
+    private val onCompleted: suspend (TrackDescriptor, PlaybackSource) -> Unit,
     private val onFailed: suspend (TransferFailure) -> Unit,
     private val capacityPolicy: TransferCapacityPolicy = TransferCapacityPolicy.DEFAULT,
     private val onActiveTransferCountChanged: (Int) -> Unit = {},
@@ -514,7 +516,20 @@ class TransferManager(
                                 ManagedFileLeaseReason.TRANSFER_DOWNLOAD,
                             )
                         try {
-                            if (fileStore.hasVerified(track.trackId, track.sizeBytes)) {
+                            val linkedSource = trackRepository.linkedPlaybackSource(track.trackId)
+                            if (linkedSource != null) {
+                                onProgress(
+                                    TransferProgress(
+                                        track.trackId,
+                                        track.sizeBytes,
+                                        track.sizeBytes,
+                                        source.peerId,
+                                        localIdentity.peerId,
+                                        MemberTrackState.READY,
+                                    )
+                                )
+                                onCompleted(track, linkedSource)
+                            } else if (fileStore.hasVerified(track.trackId, track.sizeBytes)) {
                                 // A process may have committed the content-addressed file just
                                 // before crashing,
                                 // leaving the database registration incomplete. Repair that state
@@ -535,7 +550,10 @@ class TransferManager(
                                         MemberTrackState.READY,
                                     )
                                 )
-                                onCompleted(track, readableRegisteredFile(track))
+                                onCompleted(
+                                    track,
+                                    managedPlaybackSource(readableRegisteredFile(track)),
+                                )
                             } else {
                                 incomingSemaphore.withPermit {
                                     performDownload(
@@ -958,7 +976,7 @@ class TransferManager(
                                     (clock.elapsedMs() - downloadStartedMs).coerceAtLeast(0L),
                             ),
                 )
-                onCompleted(track, readableRegisteredFile(track))
+                onCompleted(track, managedPlaybackSource(readableRegisteredFile(track)))
             } finally {
                 sessionKey.fill(0)
                 associatedData.fill(0)

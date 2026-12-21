@@ -14,7 +14,6 @@ import com.darius.unison.protocol.Envelope
 import com.darius.unison.protocol.ProtocolBody
 import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.transfer.TransferFailure
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 
 /**
@@ -183,7 +182,7 @@ internal sealed interface RoomEvent {
     data class TransferCompleted(
         val generation: Long,
         val descriptor: TrackDescriptor,
-        val file: File,
+        val source: PlaybackSource,
     ) : RoomEvent
 
     data class TransferAuthorizationTimedOut(

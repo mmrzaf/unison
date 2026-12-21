@@ -13,6 +13,7 @@ import com.darius.unison.protocol.TransferFailureStage
 import com.darius.unison.room.port.TransferHost
 import com.darius.unison.room.port.TransferPort
 import com.darius.unison.room.port.TransferPortFactory
+import com.darius.unison.room.port.managedPlaybackSource
 import com.darius.unison.transfer.TransferFailure
 import java.io.File
 import java.net.Socket
@@ -273,7 +274,7 @@ class SimTransferPort(
                 state = MemberTrackState.READY,
             )
         )
-        host.onCompleted(track, file)
+        host.onCompleted(track, managedPlaybackSource(file))
         return null
     }
 

@@ -9,7 +9,6 @@ import com.darius.unison.model.TransferProgress
 import com.darius.unison.protocol.HandshakeMessage
 import com.darius.unison.transfer.TransferCapacityPolicy
 import com.darius.unison.transfer.TransferFailure
-import java.io.File
 import java.net.Socket
 
 /**
@@ -50,7 +49,7 @@ class TransferHost(
     val listeningPort: () -> Int,
     val capacityPolicy: TransferCapacityPolicy,
     val onProgress: (TransferProgress) -> Unit,
-    val onCompleted: suspend (TrackDescriptor, File) -> Unit,
+    val onCompleted: suspend (TrackDescriptor, PlaybackSource) -> Unit,
     val onFailed: suspend (TransferFailure) -> Unit,
 )
 

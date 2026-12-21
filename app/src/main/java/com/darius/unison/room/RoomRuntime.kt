@@ -57,18 +57,17 @@ import com.darius.unison.protocol.SnapshotValidationContext
 import com.darius.unison.protocol.SnapshotValidationResult
 import com.darius.unison.protocol.TransferFailureBlame
 import com.darius.unison.protocol.TransferFailureCode
+import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.room.port.PowerDemand
 import com.darius.unison.room.port.RoomPorts
 import com.darius.unison.room.port.TransferHost
 import com.darius.unison.room.port.TransferPort
-import com.darius.unison.room.port.managedPlaybackSource
 import com.darius.unison.storage.ManagedFileLease
 import com.darius.unison.storage.ManagedFileLeaseReason
 import com.darius.unison.sync.ClockSyncEngine
 import com.darius.unison.sync.SynchronizationDiagnostics
 import com.darius.unison.sync.SynchronizationEventFactory
 import com.darius.unison.transfer.TransferCapacityPolicy
-import java.io.File
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -612,7 +611,7 @@ class RoomRuntime(
             }
             is RoomEvent.TransferCompleted -> {
                 if (sessionJobs.isCurrent(event.generation)) {
-                    onLocalTrackReady(event.descriptor, event.file)
+                    onLocalTrackReady(event.descriptor, event.source)
                 } else {
                     logStaleSessionEvent("TransferCompleted", event.generation)
                 }
@@ -1285,10 +1284,14 @@ class RoomRuntime(
                                 }
                             }
                         },
-                        onCompleted = { descriptor, file ->
+                        onCompleted = { descriptor, source ->
                             if (sessionJobs.isCurrent(managerGeneration)) {
                                 roomEvents.submit(
-                                    RoomEvent.TransferCompleted(managerGeneration, descriptor, file)
+                                    RoomEvent.TransferCompleted(
+                                        managerGeneration,
+                                        descriptor,
+                                        source,
+                                    )
                                 )
                             }
                         },
@@ -3928,9 +3931,9 @@ class RoomRuntime(
             clockSync.estimate(clock.nowNs())
         )
 
-    private suspend fun onLocalTrackReady(descriptor: TrackDescriptor, file: File) {
+    private suspend fun onLocalTrackReady(descriptor: TrackDescriptor, source: PlaybackSource) {
         announcedTrackIds.add(descriptor.trackId)
-        playbackDirector.markAvailable(descriptor.trackId, managedPlaybackSource(file))
+        playbackDirector.markAvailable(descriptor.trackId, source)
         clearTransferBlockedIssue(identity.peerId, descriptor.trackId)
         val snapshot = engine?.snapshot() ?: return
         publishMediaReadiness(snapshot)

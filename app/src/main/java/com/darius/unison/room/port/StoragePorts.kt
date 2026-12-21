@@ -61,6 +61,9 @@ interface TrackStore {
     suspend fun requirePlaybackSource(trackId: TrackId): PlaybackSource? =
         requireReadableFile(trackId)?.let { PlaybackSource(it.toURI().toString(), it.length()) }
 
+    /** The verified linked document source, when this track is linked and still valid. */
+    suspend fun linkedPlaybackSource(trackId: TrackId): PlaybackSource? = null
+
     suspend fun openUploadSource(trackId: TrackId, reason: ManagedFileLeaseReason): UploadSource? {
         val leased = requireReadableFileWithLease(trackId, reason) ?: return null
         return ManagedUploadSource(leased.file, leased)
