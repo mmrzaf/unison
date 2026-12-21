@@ -94,19 +94,16 @@ class PlayerExecutor(
      * transport registered while older maintenance is already executing waits for that mutation;
      * maintenance submitted after registration observes the ticket and yields instead.
      */
-    suspend fun maintenanceIfTransportIdle(action: suspend PlayerPort.() -> Unit): Boolean {
-        // A registered transport already owns the player; observe it before waiting for a mutation
-        // that might be blocked behind a slow player call.
-        if (hasPendingTransport) return false
-        return mutationMutex.withLock {
-            if (hasPendingTransport) return@withLock false
-            player.action()
-            true
-        }
-    }
+    suspend fun maintenanceIfTransportIdle(action: suspend PlayerPort.() -> Unit): Boolean =
+        runIfTransportIdle(action)
 
     /** Automatic sync correction never overrides an accepted exact transport. */
-    suspend fun synchronize(action: suspend PlayerPort.() -> Unit): Boolean {
+    suspend fun synchronize(action: suspend PlayerPort.() -> Unit): Boolean =
+        runIfTransportIdle(action)
+
+    private suspend fun runIfTransportIdle(action: suspend PlayerPort.() -> Unit): Boolean {
+        // A registered transport already owns the player; observe it before waiting for a mutation
+        // that might be blocked behind a slow player call.
         if (hasPendingTransport) return false
         return mutationMutex.withLock {
             if (hasPendingTransport) return@withLock false
