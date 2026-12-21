@@ -549,6 +549,7 @@ internal constructor(
                                 .firstOrNull()
                         if (
                             existing != null &&
+                                existing.sourceType == TRACK_SOURCE_LINKED &&
                                 isStoredSourceValid(existing, link.descriptor.sizeBytes)
                         ) {
                             return@withContext ImportedTrack(link.descriptor, created = false)
@@ -888,14 +889,11 @@ internal constructor(
                     sourceDao.delete(source)
                 }
                 val sourceId = "linked:${descriptor.trackId.value}"
-                val effectiveRetention =
-                    strongerRetention(
-                        existing
-                            .firstOrNull { it.sourceType == TRACK_SOURCE_LINKED }
-                            ?.retentionPolicy
-                            ?.let(::retentionPolicyOrNull),
-                        retentionPolicy,
-                    )
+                val existingRetention =
+                    existing
+                        .mapNotNull { source -> retentionPolicyOrNull(source.retentionPolicy) }
+                        .reduceOrNull { left, right -> strongerRetention(left, right) }
+                val effectiveRetention = strongerRetention(existingRetention, retentionPolicy)
                 sourceDao.upsert(
                     TrackSourceEntity(
                         sourceId = sourceId,

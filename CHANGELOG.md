@@ -16,7 +16,9 @@ Unison: local-first, synchronized music playback across nearby Android phones.
   and capped below the platform limit, and temporary linked grants are released when the source
   expires.
 - Unified import destination sheet for picker, share, M3U and recursive SAF folder imports. Duplicate
-  track ids are skipped and reported across imports, playlists and the room queue.
+  track ids are skipped and reported across imports, playlists and the room queue. Re-importing an
+  eligible local document that was previously managed converts it to a linked source and removes
+  the managed copy.
 - Folder imports and oversized queue additions offer All / First N / Random N selection. Random N
   selects across the full source and shuffles insertion order with a seeded RNG.
 
