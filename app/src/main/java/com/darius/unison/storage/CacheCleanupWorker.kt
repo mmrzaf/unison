@@ -28,8 +28,9 @@ class CacheCleanupWorker(
             for (trackId in store.pendingDeleteTrackIds()) {
                 if (pendingCleaned >= MAX_PENDING_DELETES_PER_RUN) break
                 sourceMutations.withTrack(trackId) {
-                    val referenced = database.trackSourceDao().countForTrack(trackId.value) > 0
-                    if (store.cleanupPendingDelete(trackId, protected = referenced)) {
+                    val protected =
+                        database.trackSourceDao().countManagedForTrack(trackId.value) > 0
+                    if (store.cleanupPendingDelete(trackId, protected = protected)) {
                         pendingCleaned++
                     }
                 }
@@ -57,7 +58,7 @@ class CacheCleanupWorker(
                 .forEach { trackId ->
                     sourceMutations.withTrack(trackId) {
                         if (
-                            database.trackSourceDao().countForTrack(trackId.value) == 0 &&
+                            database.trackSourceDao().countManagedForTrack(trackId.value) == 0 &&
                                 !store.isLeased(trackId)
                         ) {
                             store.delete(trackId)
