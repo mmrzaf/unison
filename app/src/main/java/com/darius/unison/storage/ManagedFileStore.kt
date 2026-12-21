@@ -94,9 +94,10 @@ class ManagedFileStore(filesDir: File) {
         } else {
             verificationCache.remove(trackId)
             // A repair/replacement may have committed while this probe was hashing the old file.
-            // Delete only the exact failed snapshot; never the freshly repaired path.
+            // Delete only the exact failed snapshot, never a freshly repaired path.
             discardCorruptFinal(trackId, file) { candidate ->
-                runCatching { verificationStamp(candidate) }.getOrNull() == stamp
+                runCatching { verificationStamp(candidate) }.getOrNull() == stamp &&
+                    runCatching { sha256Hex(candidate) != trackId.value }.getOrDefault(false)
             }
         }
         return valid

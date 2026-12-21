@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 
 internal const val UNISON_DATABASE_NAME = "unison.db"
 internal const val LOCAL_DATA_BASELINE = "1.3.0"
+private const val BASELINE_TRASH_PREFIX = "tracks-baseline-reset-"
 const val TRACK_SOURCE_MANAGED = "MANAGED_FILE"
 const val TRACK_SOURCE_LINKED = "LINKED_DOCUMENT"
 
@@ -447,16 +448,41 @@ abstract class UnisonDatabase : RoomDatabase() {
                 .build()
         }
 
+        /** Deletes managed audio moved aside by a baseline reset without blocking first frame. */
+        internal fun cleanupBaselineTrash(filesDir: File) {
+            filesDir
+                .listFiles()
+                .orEmpty()
+                .filter { it.name.startsWith(BASELINE_TRASH_PREFIX) }
+                .forEach { it.deleteRecursively() }
+        }
+
         private fun resetOldBaselineIfNeeded(context: Context) {
             val appContext = context.applicationContext
             val marker = File(appContext.filesDir, "local-data-baseline")
             val current = runCatching { marker.readText() }.getOrNull()
             if (current == LOCAL_DATA_BASELINE) return
-            appContext.deleteDatabase(UNISON_DATABASE_NAME)
-            File(appContext.filesDir, "tracks").deleteRecursively()
-            runCatching {
-                marker.parentFile?.mkdirs()
-                marker.writeText(LOCAL_DATA_BASELINE)
+            check(appContext.deleteDatabase(UNISON_DATABASE_NAME)) {
+                "Could not clear the previous local database"
+            }
+            val tracks = File(appContext.filesDir, "tracks")
+            if (tracks.exists()) {
+                val trash =
+                    File(
+                        appContext.filesDir,
+                        "$BASELINE_TRASH_PREFIX${System.currentTimeMillis()}-${System.nanoTime()}",
+                    )
+                check(tracks.renameTo(trash)) { "Could not move previous managed audio" }
+            }
+            check(
+                runCatching {
+                        marker.parentFile?.mkdirs()
+                        marker.writeText(LOCAL_DATA_BASELINE)
+                        marker.readText() == LOCAL_DATA_BASELINE
+                    }
+                    .getOrDefault(false)
+            ) {
+                "Could not record the local data baseline"
             }
         }
     }
