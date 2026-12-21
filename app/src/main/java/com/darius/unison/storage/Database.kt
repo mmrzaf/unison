@@ -462,8 +462,16 @@ abstract class UnisonDatabase : RoomDatabase() {
             val marker = File(appContext.filesDir, "local-data-baseline")
             val current = runCatching { marker.readText() }.getOrNull()
             if (current == LOCAL_DATA_BASELINE) return
-            check(appContext.deleteDatabase(UNISON_DATABASE_NAME)) {
-                "Could not clear the previous local database"
+            val databasePath = appContext.getDatabasePath(UNISON_DATABASE_NAME)
+            val databaseFiles =
+                listOf("", "-wal", "-shm", "-journal").map { File(databasePath.path + it) }
+            if (databaseFiles.any(File::exists)) {
+                check(appContext.deleteDatabase(UNISON_DATABASE_NAME)) {
+                    "Could not clear the previous local database"
+                }
+                check(databaseFiles.none(File::exists)) {
+                    "Could not clear the previous local database"
+                }
             }
             val tracks = File(appContext.filesDir, "tracks")
             if (tracks.exists()) {
