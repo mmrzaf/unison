@@ -46,11 +46,17 @@ Focused components own decisions that need independent reasoning:
 - `TransferCapacityPolicy` — one capacity model shared by coordinator policy and transport guards;
 - `TransferManager` — authenticated resumable upload/download execution and verified commit;
 - `PlayerExecutor` — the only Media3 mutation authority;
+- `PlaybackDirector` — player-facing source resolution, validation and queue refresh; it never writes
+  canonical room state;
 - `PlaybackSynchronizationRuntime` — local drift/correction policy applied from actor turns;
 - `ClockSyncEngine` — actor-owned estimator that publishes an immutable mapping for readers;
 - `RoomReconnectPolicy` — bounded coordinator/network/peer recovery windows;
 - `PeerNetwork` — host port for peer transport; `ControlHandshake` is the protocol transcript;
 - `DiagnosticLog` — one bounded structured observability sink.
+
+The room actor decides when playback preparation, probes and queue refresh run; `PlaybackDirector`
+performs player-facing source resolution and validation, then hands one decided timeline to
+`PlayerExecutor`. It never reads or writes canonical room state.
 
 The rule is simple: policy owners decide; effect executors execute; effects report typed outcomes back.
 No subsystem should reach sideways and manipulate another subsystem's internal lifecycle. A terminal
@@ -160,10 +166,16 @@ actual `RoomStore` mutation, while completion/failure events carry the manager g
 actor and are rejected there if the room has advanced. Reconnect status text uses the same atomic
 generation fence so an obsolete recovery coroutine cannot repopulate a newer lobby/room UI.
 
-Uploads resolve before they lease. `TrackRepository` first resolves the verified content-addressed file
-(an unverifiable file drops its source reference instead of being served); `ManagedFileStore.acquireExistingFileLease`
-then proves that exact final file still exists and acquires the upload lease under the per-track commit
-lock. If deletion wins the handoff gap, resolution is retried once instead of opening a stale path.
+Playback and uploads resolve bytes through one source descriptor: either a managed app-owned file or
+a linked local document whose persisted grant, size and modification time still match. There is no
+fallback chain and no silent copy-on-read; linked source changes or disappearance are surfaced to the
+library UI for re-pick or removal. Share-intent and received tracks are always managed copies.
+
+For managed uploads, `TrackRepository` first resolves the verified content-addressed file (an
+unverifiable file drops its source reference instead of being served);
+`ManagedFileStore.acquireExistingFileLease` then proves that exact final file still exists and
+acquires the upload lease under the per-track commit lock. If deletion wins the handoff gap,
+resolution is retried once instead of opening a stale path.
 
 Intentional cancellation is semantically different from network failure and must never penalize a
 route or create a retry storm.
@@ -226,7 +238,7 @@ reconnect ends the session. `ENDED` is terminal.
 Unexpected participant loss gets a short reconnect grace. If it does not return, canonical membership
 and associated transfer/preparation state are removed. No ghost listener remains indefinitely.
 
-The Unison 1.2 release line deliberately does **not** elect a replacement coordinator. Surviving coordinator death
+The Unison 1.2+ release lines deliberately do **not** elect a replacement coordinator. Surviving coordinator death
 would require a different availability contract and substantially more distributed-state machinery.
 
 ## Control and network boundary
@@ -243,7 +255,9 @@ Public addresses and DNS joins are rejected.
 
 ## Storage
 
-Room database schema 1 stores tracks, track sources, playlists, and playlist entries only. Active
+Room database schema 1 stores tracks, one explicit source per track (managed file or linked
+document), playlists, and playlist entries only. 1.3.0 is a fresh local-data baseline; the
+pre-release 1.2.0 library and managed audio are cleared on upgrade. Active
 room state is memory-only.
 
 Managed media is content-addressed by SHA-256. Staging, resumable partials, operation locks,

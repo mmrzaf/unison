@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreVert
@@ -80,6 +81,7 @@ internal fun HomeScreen(
     onCancelConnection: () -> Unit,
     onChooseFiles: () -> Unit,
     onImportM3u: () -> Unit,
+    onImportFolder: () -> Unit,
     onEditName: () -> Unit,
     onShowAbout: () -> Unit,
     onSetRetentionPolicy: (RetentionPolicy) -> Unit,
@@ -310,6 +312,14 @@ internal fun HomeScreen(
                                 onClick = {
                                     musicMenuOpen = false
                                     onImportM3u()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import folder") },
+                                leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                                onClick = {
+                                    musicMenuOpen = false
+                                    onImportFolder()
                                 },
                             )
                             DropdownMenuItem(
@@ -642,10 +652,6 @@ private fun PlaylistShelfRow(name: String, count: Int, onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Icon(
-            Icons.Default.ChevronRight,
-            null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

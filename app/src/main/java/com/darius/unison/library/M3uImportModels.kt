@@ -3,17 +3,9 @@ package com.darius.unison.library
 import com.darius.unison.model.TrackDescriptor
 import com.darius.unison.model.TrackId
 
-data class M3uResolvedEntry(
-    val entryIndex: Int,
-    val entry: M3uEntry,
-    val track: TrackDescriptor,
-)
+data class M3uResolvedEntry(val entryIndex: Int, val entry: M3uEntry, val track: TrackDescriptor)
 
-data class M3uUnresolvedEntry(
-    val entryIndex: Int,
-    val entry: M3uEntry,
-    val reason: String,
-)
+data class M3uUnresolvedEntry(val entryIndex: Int, val entry: M3uEntry, val reason: String)
 
 data class M3uAmbiguousEntry(
     val entryIndex: Int,
@@ -28,7 +20,11 @@ data class M3uImportResult(
     val ambiguous: List<M3uAmbiguousEntry>,
 ) {
     val tracks: List<TrackDescriptor>
-        get() = resolvedEntries.sortedBy(M3uResolvedEntry::entryIndex).map { it.track }
+        get() =
+            resolvedEntries
+                .sortedBy(M3uResolvedEntry::entryIndex)
+                .map { it.track }
+                .distinctBy { it.trackId }
 }
 
 object M3uResolutionPolicy {

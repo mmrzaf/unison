@@ -1,6 +1,6 @@
 # Protocol 1
 
-Protocol 1 is the Unison 1.2 release line's only wire contract. There is no negotiation, fallback
+Protocol 1 is the Unison 1.2 and 1.3 release lines' only wire contract. There is no negotiation, fallback
 decoder, or alternate message shape. Unknown fields, missing required fields, invalid enum values, and
 any protocol value other than `1` are rejected. Internal refactoring does not create another wire
 version; a future protocol number requires an actual incompatible wire-semantic change.

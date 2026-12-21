@@ -16,6 +16,8 @@ data class PlaylistDetail(
     val tracks: List<TrackDescriptor>,
 )
 
+data class PlaylistAppendResult(val addedCount: Int, val skippedCount: Int)
+
 class PlaylistRepository(
     private val database: UnisonDatabase,
     private val tracks: TrackRepository,
@@ -54,27 +56,42 @@ class PlaylistRepository(
         }
     }
 
-    suspend fun appendTracks(playlistId: String, trackIds: List<TrackId>) {
-        if (trackIds.isEmpty()) return
+    suspend fun appendTracks(playlistId: String, trackIds: List<TrackId>): PlaylistAppendResult {
+        if (trackIds.isEmpty()) return PlaylistAppendResult(0, 0)
         val dao = database.playlistDao()
-        database.withTransaction {
+        return database.withTransaction {
             val playlist = checkNotNull(dao.get(playlistId)) { "Playlist does not exist" }
+            val existingIds = dao.entries(playlistId).mapTo(hashSetOf()) { it.trackId }
+            val newIds =
+                trackIds
+                    .asSequence()
+                    .map(TrackId::value)
+                    .distinct()
+                    .filterNot(existingIds::contains)
+                    .toList()
+            if (newIds.isEmpty()) {
+                return@withTransaction PlaylistAppendResult(0, trackIds.size)
+            }
             val startPosition = dao.entryCount(playlistId)
-            require(startPosition + trackIds.size <= MAX_PLAYLIST_TRACKS) {
+            require(startPosition + newIds.size <= MAX_PLAYLIST_TRACKS) {
                 "A playlist can contain at most $MAX_PLAYLIST_TRACKS tracks"
             }
-            tracks.keepMany(trackIds)
+            tracks.keepMany(newIds.map(::TrackId))
             dao.insertEntries(
-                trackIds.mapIndexed { index, trackId ->
+                newIds.mapIndexed { index, trackId ->
                     PlaylistEntryEntity(
                         entryId = UUID.randomUUID().toString(),
                         playlistId = playlistId,
-                        trackId = trackId.value,
+                        trackId = trackId,
                         position = startPosition + index,
                     )
                 }
             )
             dao.upsert(playlist.copy(updatedAt = System.currentTimeMillis()))
+            PlaylistAppendResult(
+                addedCount = newIds.size,
+                skippedCount = trackIds.size - newIds.size,
+            )
         }
     }
 
@@ -135,12 +152,7 @@ class PlaylistRepository(
             .replaceEntries(
                 playlistId,
                 trackIds.mapIndexed { index, id ->
-                    PlaylistEntryEntity(
-                        UUID.randomUUID().toString(),
-                        playlistId,
-                        id.value,
-                        index,
-                    )
+                    PlaylistEntryEntity(UUID.randomUUID().toString(), playlistId, id.value, index)
                 },
             )
         val playlist =
@@ -149,10 +161,11 @@ class PlaylistRepository(
     }
 
     private fun validateTrackIds(trackIds: List<TrackId>): List<TrackId> {
-        require(trackIds.size <= MAX_PLAYLIST_TRACKS) {
+        val distinct = trackIds.distinct()
+        require(distinct.size <= MAX_PLAYLIST_TRACKS) {
             "A playlist can contain at most $MAX_PLAYLIST_TRACKS tracks"
         }
-        return trackIds
+        return distinct
     }
 
     private fun normalizeName(name: String, fallback: String = "Playlist"): String =

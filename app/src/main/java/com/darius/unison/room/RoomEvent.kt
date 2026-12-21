@@ -12,8 +12,8 @@ import com.darius.unison.network.ControlConnection
 import com.darius.unison.playback.PlayerState
 import com.darius.unison.protocol.Envelope
 import com.darius.unison.protocol.ProtocolBody
+import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.transfer.TransferFailure
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 
 /**
@@ -27,16 +27,20 @@ internal sealed interface RoomEvent {
         /** Issued at ordered command ingress so later destructive commands can invalidate it. */
         val queuePreparationTicket: QueuePreparationFence.Ticket? = null,
         val completion: CompletableDeferred<Unit>,
+        /** Session generation at ingress for session-bound commands; null for lobby commands. */
+        val sessionGeneration: Long? = null,
     ) : RoomEvent
 
     data class LocalTransportSubmitted(
         val command: AppCommand.Transport,
         val completion: CompletableDeferred<Unit>,
+        val sessionGeneration: Long? = null,
     ) : RoomEvent
 
     data class LocalTransportSuperseded(
         val command: AppCommand.Transport,
         val completion: CompletableDeferred<Unit>,
+        val sessionGeneration: Long? = null,
     ) : RoomEvent
 
     data class NetworkEnvelopeReceived(
@@ -137,7 +141,7 @@ internal sealed interface RoomEvent {
     data class LocalTrackAvailabilityProbed(
         val generation: Long,
         val trackId: TrackId,
-        val file: File?,
+        val source: PlaybackSource?,
     ) : RoomEvent
 
     data class TransportWatchdogExpired(
@@ -178,7 +182,7 @@ internal sealed interface RoomEvent {
     data class TransferCompleted(
         val generation: Long,
         val descriptor: TrackDescriptor,
-        val file: File,
+        val source: PlaybackSource,
     ) : RoomEvent
 
     data class TransferAuthorizationTimedOut(

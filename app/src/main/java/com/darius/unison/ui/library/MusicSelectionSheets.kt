@@ -66,7 +66,8 @@ internal fun MusicDestinationSheet(
 
     val playlistRequiresLibrary =
         selectedPlaylistIds.isNotEmpty() || newPlaylistName.trim().isNotEmpty() || pending.isM3u
-    val effectiveSaveToLibrary = saveToLibrary || playlistRequiresLibrary
+    val libraryRequired = playlistRequiresLibrary || pending.isFolder
+    val effectiveSaveToLibrary = saveToLibrary || libraryRequired
     val destination =
         MusicDestination(
             saveToLibrary = effectiveSaveToLibrary,
@@ -100,6 +101,8 @@ internal fun MusicDestinationSheet(
                     Text(
                         if (pending.isM3u) {
                             "Imported playlist songs stay available on this phone."
+                        } else if (pending.isFolder) {
+                            "Local files stay linked in place; others are copied into Unison."
                         } else if (playlistRequiresLibrary) {
                             "Playlist songs are kept in your library automatically."
                         } else {
@@ -113,7 +116,7 @@ internal fun MusicDestinationSheet(
                 modifier =
                     Modifier.toggleable(
                         value = effectiveSaveToLibrary,
-                        enabled = !playlistRequiresLibrary,
+                        enabled = !libraryRequired,
                         role = Role.Checkbox,
                         onValueChange = { saveToLibrary = it },
                     ),
@@ -125,9 +128,7 @@ internal fun MusicDestinationSheet(
                     supportingContent = {
                         Text("Make these songs available to everyone in the room.")
                     },
-                    leadingContent = {
-                        Checkbox(checked = addToRoom, onCheckedChange = null)
-                    },
+                    leadingContent = { Checkbox(checked = addToRoom, onCheckedChange = null) },
                     modifier =
                         Modifier.toggleable(
                             value = addToRoom,
@@ -135,6 +136,17 @@ internal fun MusicDestinationSheet(
                             onValueChange = { addToRoom = it },
                         ),
                 )
+                if (addToRoom) {
+                    Text(
+                        if (pending.isFolder) {
+                            "After import, choose All, First N, or Random N songs for the room."
+                        } else {
+                            "If this is larger than the open queue space, choose a subset next."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             if (!pending.isM3u) {
@@ -316,15 +328,9 @@ private fun PlaylistPickerContent(
 }
 
 @Composable
-private fun PlaylistChoiceRow(
-    playlist: PlaylistSummary,
-    checked: Boolean,
-    onToggle: () -> Unit,
-) {
+private fun PlaylistChoiceRow(playlist: PlaylistSummary, checked: Boolean, onToggle: () -> Unit) {
     ListItem(
-        headlineContent = {
-            Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        },
+        headlineContent = { Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text("${playlist.trackCount} ${if (playlist.trackCount == 1) "song" else "songs"}")
         },

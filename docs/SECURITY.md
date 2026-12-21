@@ -66,9 +66,12 @@ Publication uses a separate non-replacement-protecting lease so a valid new data
 be established safely while verified corruption repair remains possible. Startup cleanup cross-checks
 pending markers against current managed database references before deleting recovered bytes.
 
-The Room database is schema 1. It contains library and playlist data only. Active room secrets,
-control keys, transfer keys, peer sockets, reconnect state, and canonical room sessions are memory
-only and are cleared when the session ends.
+The Room database is schema 1. It contains library/playlist data and one explicit source descriptor
+per track (managed file or linked document URI/grant metadata). Active room secrets, control keys,
+transfer keys, peer sockets, reconnect state, and canonical room sessions are memory only and are
+cleared when the session ends. Linked documents are validated by persisted grant, size and
+modification time before playback or upload; persisted grants are capped and reconciled at startup.
+Content URIs and private paths remain excluded from persisted diagnostics and Logcat output.
 
 ## Network and platform controls
 

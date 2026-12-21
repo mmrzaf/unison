@@ -34,6 +34,18 @@ class PlaylistMatchPolicyTest {
     }
 
     @Test
+    fun hugeDurationDoesNotOverflowIntoAMatch() {
+        val decision =
+            PlaylistMatchPolicy.decide(
+                "song.mp3",
+                null,
+                Long.MAX_VALUE,
+                listOf(first, second),
+            )
+        assertTrue(decision is PlaylistMatchPolicy.Decision.Ambiguous)
+    }
+
+    @Test
     fun unrelatedCandidatesAreMissing() {
         val decision = PlaylistMatchPolicy.decide("other.mp3", "Other", null, listOf(first, second))
         assertEquals(PlaylistMatchPolicy.Decision.Missing, decision)

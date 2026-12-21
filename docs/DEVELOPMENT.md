@@ -44,6 +44,9 @@ should confirm the machine can execute the deterministic offline build path.
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+The debug build installs as `com.darius.unison.debug`, a separate app with its own empty library and
+storage, next to any release install. It never sees or resets the release app's data.
+
 Do not create tags for ordinary debug builds. Release-style signed APKs are associated with immutable
 prerelease/stable tags such as `v1.2.0-beta.<N>` or `v1.2.0`.
 

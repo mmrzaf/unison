@@ -24,15 +24,16 @@ import com.darius.unison.protocol.PROTOCOL_VERSION
 import com.darius.unison.protocol.TransferFailureBlame
 import com.darius.unison.protocol.TransferFailureCode
 import com.darius.unison.protocol.TransferFailureStage
+import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.room.port.TrackStore
 import com.darius.unison.room.port.TransferPort
+import com.darius.unison.room.port.managedPlaybackSource
 import com.darius.unison.storage.ManagedFileLeaseReason
 import com.darius.unison.storage.ManagedFileStore
 import com.darius.unison.util.DiagnosticCategory
 import com.darius.unison.util.DiagnosticLog
 import com.darius.unison.util.MonotonicClock
 import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -44,6 +45,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
@@ -84,7 +86,7 @@ class TransferManager(
     private val socketProvider: LocalNetworkSocketProvider,
     private val retentionPolicyProvider: suspend () -> RetentionPolicy,
     private val onProgress: (TransferProgress) -> Unit,
-    private val onCompleted: suspend (TrackDescriptor, File) -> Unit,
+    private val onCompleted: suspend (TrackDescriptor, PlaybackSource) -> Unit,
     private val onFailed: suspend (TransferFailure) -> Unit,
     private val capacityPolicy: TransferCapacityPolicy = TransferCapacityPolicy.DEFAULT,
     private val onActiveTransferCountChanged: (Int) -> Unit = {},
@@ -94,11 +96,7 @@ class TransferManager(
             maxEntries = MAX_TRACKED_AUTHORIZATIONS,
             nowElapsedMs = clock::elapsedMs,
             onCapacityEviction = {
-                log.warn(
-                    TAG,
-                    DiagnosticCategory.TRANSFER,
-                    "transfer.authorization.evicted",
-                )
+                log.warn(TAG, DiagnosticCategory.TRANSFER, "transfer.authorization.evicted")
             },
         )
     private val uploadGate =
@@ -136,12 +134,44 @@ class TransferManager(
         socket: Socket,
         hello: HandshakeMessage.FileClientHello,
     ) {
+        val request = hello.request
+        // Reject unauthenticated/bogus room or authorization requests before reserving shared
+        // upload capacity, so an unauthenticated LAN host cannot hold upload slots open.
+        if (request.roomId != hello.roomId) {
+            runCatching {
+                HandshakeCodec.write(
+                    socket.getOutputStream(),
+                    HandshakeMessage.Rejected("Room mismatch", HandshakeRejectionCode.WRONG_ROOM),
+                )
+            }
+            runCatching { socket.close() }
+            return
+        }
+        if (
+            authorizations.findMatching(
+                authorizationId = request.authorizationId,
+                roomId = request.roomId,
+                trackId = request.trackId,
+                destinationPeerId = hello.peerId,
+            ) == null
+        ) {
+            runCatching {
+                HandshakeCodec.write(
+                    socket.getOutputStream(),
+                    HandshakeMessage.Rejected(
+                        "Transfer not authorized",
+                        HandshakeRejectionCode.AUTHENTICATION_FAILED,
+                    ),
+                )
+            }
+            runCatching { socket.close() }
+            return
+        }
         // Coordinator admission should already guarantee capacity. Keep a non-blocking transport
         // guard so stale/duplicate sockets fail fast instead of waiting until the client handshake
         // timeout and masquerading as network instability.
         val admitted =
             uploadGate.tryWithPermit(hello.peerId) {
-                val request = hello.request
                 val uploadOperationId = request.requestId
                 activeUploadSockets
                     .getAndUpdate { it + (uploadOperationId to socket) }[uploadOperationId]
@@ -165,16 +195,6 @@ class TransferManager(
                 val uploadTimedOut = AtomicBoolean(false)
                 var watchdog: kotlinx.coroutines.Job? = null
                 try {
-                    if (request.roomId != hello.roomId) {
-                        HandshakeCodec.write(
-                            socket.getOutputStream(),
-                            HandshakeMessage.Rejected(
-                                "Room mismatch",
-                                HandshakeRejectionCode.WRONG_ROOM,
-                            ),
-                        )
-                        return@tryWithPermit
-                    }
                     val authorization =
                         authorizations.findMatching(
                             authorizationId = request.authorizationId,
@@ -260,12 +280,12 @@ class TransferManager(
                                 Base64.getUrlEncoder().withoutPadding().encodeToString(baseNonce),
                             ),
                         )
-                        val leasedFile =
-                            trackRepository.requireReadableFileWithLease(
+                        val uploadSource =
+                            trackRepository.openUploadSource(
                                 request.trackId,
                                 ManagedFileLeaseReason.TRANSFER_UPLOAD,
                             )
-                        if (leasedFile == null) {
+                        if (uploadSource == null) {
                             FileWireCodec.writeEncryptedHeader(
                                 socket.getOutputStream(),
                                 FileResponseHeader(
@@ -282,16 +302,16 @@ class TransferManager(
                             )
                             return@tryWithPermit
                         }
-                        val file = leasedFile.file
+                        val uploadSize = uploadSource.sizeBytes
                         try {
-                            if (request.offset !in 0..file.length()) {
+                            if (request.offset !in 0..uploadSize) {
                                 FileWireCodec.writeEncryptedHeader(
                                     socket.getOutputStream(),
                                     FileResponseHeader(
                                         requestId = request.requestId,
                                         status = FileResponseStatus.INVALID_OFFSET,
                                         trackId = request.trackId,
-                                        totalSize = file.length(),
+                                        totalSize = uploadSize,
                                         acceptedOffset = 0L,
                                         message = "Resume offset rejected",
                                     ),
@@ -308,7 +328,7 @@ class TransferManager(
                                         requestId = request.requestId,
                                         status = FileResponseStatus.UNAUTHORIZED,
                                         trackId = request.trackId,
-                                        totalSize = file.length(),
+                                        totalSize = uploadSize,
                                         acceptedOffset = request.offset,
                                         message = "Transfer authorization already used",
                                     ),
@@ -325,14 +345,14 @@ class TransferManager(
                                     requestId = request.requestId,
                                     status = FileResponseStatus.OK,
                                     trackId = request.trackId,
-                                    totalSize = file.length(),
+                                    totalSize = uploadSize,
                                     acceptedOffset = request.offset,
                                 ),
                                 sessionKey,
                                 baseNonce,
                                 associatedData,
                             )
-                            val uploadBytes = file.length() - request.offset
+                            val uploadBytes = uploadSize - request.offset
                             val uploadStartedMs = clock.elapsedMs()
                             lastProgressMs.set(uploadStartedMs)
                             watchdog =
@@ -376,9 +396,8 @@ class TransferManager(
                                         }
                                     }
                                 }
-                            FileInputStream(file).use { fileInput ->
-                                fileInput.channel.position(request.offset)
-                                fileInput
+                            uploadSource.openInputStream(request.offset).use { rawInput ->
+                                rawInput
                                     .buffered(AuthenticatedFileStreamCodec.MAX_CHUNK_BYTES)
                                     .use { input ->
                                         FileWireCodec.writeEncryptedBody(
@@ -412,7 +431,7 @@ class TransferManager(
                                     ),
                             )
                         } finally {
-                            leasedFile.lease.close()
+                            uploadSource.close()
                         }
                     } finally {
                         sessionKey.fill(0)
@@ -497,7 +516,20 @@ class TransferManager(
                                 ManagedFileLeaseReason.TRANSFER_DOWNLOAD,
                             )
                         try {
-                            if (fileStore.hasVerified(track.trackId, track.sizeBytes)) {
+                            val linkedSource = trackRepository.linkedPlaybackSource(track.trackId)
+                            if (linkedSource != null) {
+                                onProgress(
+                                    TransferProgress(
+                                        track.trackId,
+                                        track.sizeBytes,
+                                        track.sizeBytes,
+                                        source.peerId,
+                                        localIdentity.peerId,
+                                        MemberTrackState.READY,
+                                    )
+                                )
+                                onCompleted(track, linkedSource)
+                            } else if (fileStore.hasVerified(track.trackId, track.sizeBytes)) {
                                 // A process may have committed the content-addressed file just
                                 // before crashing,
                                 // leaving the database registration incomplete. Repair that state
@@ -518,7 +550,10 @@ class TransferManager(
                                         MemberTrackState.READY,
                                     )
                                 )
-                                onCompleted(track, readableRegisteredFile(track))
+                                onCompleted(
+                                    track,
+                                    managedPlaybackSource(readableRegisteredFile(track)),
+                                )
                             } else {
                                 incomingSemaphore.withPermit {
                                     performDownload(
@@ -638,12 +673,11 @@ class TransferManager(
         val downloadStartedMs = clock.elapsedMs()
         var phase = "VALIDATE"
         val transferAttemptAttributes: Map<String, Any?> =
-            mapOf(
-                "transfer.operation_id" to operationId,
-                "transfer.assignment_id" to assignmentId,
-            )
+            mapOf("transfer.operation_id" to operationId, "transfer.assignment_id" to assignmentId)
         var routeAttributes: Map<String, Any?> = transferAttemptAttributes
         var socket: Socket? = null
+        var downloadWatchdog: Job? = null
+        val downloadProgressMs = AtomicLong(0L)
         try {
             require(track.sizeBytes in 1..MAX_TRACK_SIZE_BYTES) { "Unsupported track size" }
             val address =
@@ -705,6 +739,34 @@ class TransferManager(
             socket.connect(InetSocketAddress(address, source.port), 10_000)
             socket.soTimeout = 20_000
             socketProvider.onConnected(route, socket)
+            downloadProgressMs.set(clock.elapsedMs())
+            val watchdogSocket = route.socket
+            downloadWatchdog =
+                scope.launch(dispatcher) {
+                    while (isActive && !watchdogSocket.isClosed) {
+                        delay(UPLOAD_WATCHDOG_INTERVAL_MS)
+                        val nowMs = clock.elapsedMs()
+                        val idleMs = nowMs - downloadProgressMs.get()
+                        if (idleMs > UPLOAD_IDLE_TIMEOUT_MS) {
+                            log.warn(
+                                TAG,
+                                DiagnosticCategory.TRANSFER,
+                                "transfer.download.stalled",
+                                attributes =
+                                    routeAttributes +
+                                        mapOf(
+                                            "track.id" to track.trackId.value.take(12),
+                                            "peer.id" to source.peerId.value.take(12),
+                                            "transfer.last_progress_age_ms" to idleMs,
+                                            "operation.duration_ms" to
+                                                (nowMs - downloadStartedMs).coerceAtLeast(0L),
+                                        ),
+                            )
+                            runCatching { watchdogSocket.close() }
+                            break
+                        }
+                    }
+                }
             log.debug(
                 TAG,
                 DiagnosticCategory.TRANSFER,
@@ -816,6 +878,7 @@ class TransferManager(
                 check(header.acceptedOffset == offset) { "Resume offset rejected" }
 
                 phase = "BODY"
+                downloadProgressMs.set(clock.elapsedMs())
                 onProgress(
                     TransferProgress(
                         track.trackId,
@@ -843,6 +906,7 @@ class TransferManager(
                                 input = authenticatedInput,
                             ) { total ->
                                 val now = clock.elapsedMs()
+                                downloadProgressMs.set(now)
                                 if (now - lastReport >= 250 || total == track.sizeBytes) {
                                     onProgress(
                                         TransferProgress(
@@ -912,7 +976,7 @@ class TransferManager(
                                     (clock.elapsedMs() - downloadStartedMs).coerceAtLeast(0L),
                             ),
                 )
-                onCompleted(track, readableRegisteredFile(track))
+                onCompleted(track, managedPlaybackSource(readableRegisteredFile(track)))
             } finally {
                 sessionKey.fill(0)
                 associatedData.fill(0)
@@ -943,9 +1007,12 @@ class TransferManager(
             )
             throw TransferStageException(phase, error)
         } finally {
-            socket?.let { connected ->
-                cancellationRegistry.detachSocket(track.trackId, connected)
-                runCatching { connected.close() }
+            withContext(NonCancellable) {
+                downloadWatchdog?.cancelAndJoin()
+                socket?.let { connected ->
+                    cancellationRegistry.detachSocket(track.trackId, connected)
+                    runCatching { connected.close() }
+                }
             }
         }
     }
@@ -1102,10 +1169,8 @@ class TransferManager(
         onActiveTransferCountChanged(activeTransferCount)
     }
 
-    private class TransferStageException(
-        val stage: String,
-        cause: Throwable,
-    ) : Exception(cause.message, cause)
+    private class TransferStageException(val stage: String, cause: Throwable) :
+        Exception(cause.message, cause)
 
     companion object {
         private const val TAG = "TransferManager"

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "4c6385c1db76ebdf6e26ac1667e6f49e",
+    "identityHash": "5db0f1380a4718d9a9ea675f40b79560",
     "entities": [
       {
         "tableName": "tracks",
@@ -146,7 +146,7 @@
       },
       {
         "tableName": "track_sources",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sourceId` TEXT NOT NULL, `trackId` TEXT NOT NULL, `retentionPolicy` TEXT NOT NULL, `verified` INTEGER NOT NULL, `lastVerifiedAt` INTEGER, `expiresAt` INTEGER, PRIMARY KEY(`sourceId`), FOREIGN KEY(`trackId`) REFERENCES `tracks`(`trackId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sourceId` TEXT NOT NULL, `trackId` TEXT NOT NULL, `sourceType` TEXT NOT NULL, `uri` TEXT, `grantUri` TEXT, `documentSizeBytes` INTEGER, `documentLastModified` INTEGER, `retentionPolicy` TEXT NOT NULL, `verified` INTEGER NOT NULL, `lastVerifiedAt` INTEGER, `expiresAt` INTEGER, PRIMARY KEY(`sourceId`), FOREIGN KEY(`trackId`) REFERENCES `tracks`(`trackId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sourceId",
@@ -159,6 +159,36 @@
             "columnName": "trackId",
             "affinity": "TEXT",
             "notNull": true
+          },
+          {
+            "fieldPath": "sourceType",
+            "columnName": "sourceType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uri",
+            "columnName": "uri",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "grantUri",
+            "columnName": "grantUri",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "documentSizeBytes",
+            "columnName": "documentSizeBytes",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "documentLastModified",
+            "columnName": "documentLastModified",
+            "affinity": "INTEGER",
+            "notNull": false
           },
           {
             "fieldPath": "retentionPolicy",
@@ -175,12 +205,14 @@
           {
             "fieldPath": "lastVerifiedAt",
             "columnName": "lastVerifiedAt",
-            "affinity": "INTEGER"
+            "affinity": "INTEGER",
+            "notNull": false
           },
           {
             "fieldPath": "expiresAt",
             "columnName": "expiresAt",
-            "affinity": "INTEGER"
+            "affinity": "INTEGER",
+            "notNull": false
           }
         ],
         "primaryKey": {
@@ -192,12 +224,12 @@
         "indices": [
           {
             "name": "index_track_sources_trackId",
-            "unique": false,
+            "unique": true,
             "columnNames": [
               "trackId"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_track_sources_trackId` ON `${TABLE_NAME}` (`trackId`)"
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_track_sources_trackId` ON `${TABLE_NAME}` (`trackId`)"
           },
           {
             "name": "index_track_sources_expiresAt",
@@ -363,7 +395,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '4c6385c1db76ebdf6e26ac1667e6f49e')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5db0f1380a4718d9a9ea675f40b79560')"
     ]
   }
 }

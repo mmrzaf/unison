@@ -28,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class UnisonRoomService : MediaSessionService() {
@@ -117,13 +118,22 @@ class UnisonRoomService : MediaSessionService() {
 
         runtime = RoomRuntime(unisonContainer.roomPorts(runtimeScope), playerAdapter, runtimeScope)
         roomForegroundJob = lifecycleScope.launch {
+            var previousForeground: Boolean? = null
             unisonContainer.roomStore.structure
-                .map { state -> state.sessionActive || state.hotspot != null }
+                .map { state ->
+                    val foreground = state.sessionActive || state.hotspot != null
+                    foreground to state.operationActive
+                }
                 .distinctUntilChanged()
-                .collect {
-                    // Room/network activity is external to Media3's Player state. Force Media3 to
-                    // reevaluate foreground ownership whenever that activity changes.
-                    triggerNotificationUpdate()
+                .collect { (foreground, _) ->
+                    if (foreground != previousForeground) {
+                        previousForeground = foreground
+                        // Room/network activity is external to Media3's Player state. Force Media3
+                        // to reevaluate foreground ownership when that activity changes.
+                        triggerNotificationUpdate()
+                    }
+                    // Discovery is operation-active but not foreground-owning. Re-evaluate the
+                    // idle stop when it ends or fails so the service can shut down.
                     scheduleStopWhenIdle()
                 }
         }
@@ -293,7 +303,9 @@ class UnisonRoomService : MediaSessionService() {
                     ),
             )
         }
-        if (::runtime.isInitialized) runtime.close()
+        if (::runtime.isInitialized) {
+            runBlocking { runtime.closeAndJoin() }
+        }
         if (::mediaSession.isInitialized) mediaSession.release()
         if (::playerAdapter.isInitialized) playerAdapter.close()
         runtimeScope.cancel()

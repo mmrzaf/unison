@@ -83,7 +83,10 @@ simulation framework:
 - focused tests for duplicate assignments, cancellation ordering, retry/backoff, same-pair admission,
   room reconnect grace, session-tagged transfer terminal events, stale direct-mutation fencing, terminal
   natural-pause replay semantics, pre-33 route-query conservatism, MediaSession command capabilities,
-  and long scheduled-command clock remapping;
+  long scheduled-command clock remapping, linked-grant cap admission (`LinkedGrantPolicyTest`), and
+  seeded All / First N / Random N queue selection (`QueueSelectionPolicyTest`, including selection
+  across the full source and shuffled order) and playback-director source revalidation before Media3
+  queue refresh (`PlaybackDirectorTest`);
 - `RoomLifecycleSeamRegressionTest`: deterministic consume-time checks for obsolete admission, superseded
   connection identity, old-session progress/heartbeat consequences, and terminal replay revision fencing;
 - `ControlConnectionPriorityTest`: exact ready-queue priority plus 2,000 sustained all-lanes-ready cycles
@@ -102,7 +105,15 @@ Android instrumentation also exercises the integration seams that pure policies 
   append/remove compaction, and persistence across database close/reopen;
 - `TrackRepositoryAndroidTest` imports through a real test `ContentProvider`, app-managed filesystem
   publication, and Room transaction, including unknown/underreported provider sizes, low-space rollback
-  with no published partial state, persisted normalized sort keys, and RECENT ordering after playback;
+  with no published partial state, persisted normalized sort keys, RECENT ordering after playback, and
+  the managed-source baseline for non-persistable providers;
+- `LinkedSourceAndroidTest` drives linked import, the grant limit and its reporting, shared tree
+  grants, changed-document detection, same-content re-pick, removal, copy-to-managed, managed-to-linked
+  conversion, startup reconciliation and temporary expiry against real Room and a real provider. The
+  system's persisted-grant table is replaced by an in-memory `UriGrantStore`, because a test cannot
+  obtain a persistable grant without the system picker, so real picker/provider grants stay in the
+  manual provider/re-pick qualification in release evidence;
+- `ImportSummaryTest` pins how an import reports linked, copied, grant-limited and skipped songs;
 - `RoomRuntimeIdentityAndroidTest` sends the real display-name command through `RoomRuntime` and verifies
   DataStore, runtime identity, and `RoomStore` stay canonical without changing the peer ID;
 - `ManagedFileStoreAndroidStressTest` repeats interrupted/resume/verified-commit behavior on the real
@@ -163,7 +174,7 @@ teardown, and materially late scheduled playback. Playback arrival lateness is r
 from PlayerExecutor execution lateness so a slow network/room-actor delivery is not misdiagnosed as a
 player scheduler failure.
 
-`scripts/check-log-analyzer-fixtures.py` runs sanitized regression traces derived from 1.2 release-line
+`scripts/check-log-analyzer-fixtures.py` runs sanitized regression traces derived from 1.2/1.3 release-line
 qualification failures. A release-quality change must keep the healthy fixture green and every bad
 fixture red for the intended reason.
 

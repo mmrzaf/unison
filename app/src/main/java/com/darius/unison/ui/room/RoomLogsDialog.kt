@@ -52,6 +52,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darius.unison.util.DiagnosticCategory
 import com.darius.unison.util.DiagnosticEvent
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -84,6 +87,7 @@ internal fun RoomLogsDialog(
     var categoryFilter by remember { mutableStateOf<DiagnosticCategory?>(null) }
     var copied by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
 
     val availableCategories =
         remember(events) {
@@ -183,20 +187,27 @@ internal fun RoomLogsDialog(
                         enabled = filtered.isNotEmpty(),
                         onClick = {
                             scope.launch {
-                                val uri =
-                                    withContext(Dispatchers.IO) {
-                                        writeFilteredRoomLogs(context, filtered)
-                                    }
-                                val shareIntent =
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/x-ndjson"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        clipData = ClipData.newRawUri("Unison diagnostics", uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                context.startActivity(
-                                    Intent.createChooser(shareIntent, "Share diagnostics")
-                                )
+                                actionError = null
+                                try {
+                                    val uri =
+                                        withContext(Dispatchers.IO) {
+                                            writeFilteredRoomLogs(context, filtered)
+                                        }
+                                    val shareIntent =
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/x-ndjson"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            clipData = ClipData.newRawUri("Unison diagnostics", uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, "Share diagnostics")
+                                    )
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    actionError = "Could not share diagnostics"
+                                }
                             }
                         },
                     ) {
@@ -222,6 +233,14 @@ internal fun RoomLogsDialog(
                             )
                         }
                     }
+                }
+
+                actionError?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
 
                 OutlinedTextField(
@@ -328,7 +347,7 @@ private fun writeFilteredRoomLogs(
     newestFirst: List<DiagnosticEvent>,
 ): android.net.Uri {
     val directory = File(context.cacheDir, "diagnostics").apply { mkdirs() }
-    val file = File(directory, "unison-diagnostics.ndjson")
+    val file = File(directory, "unison-diagnostics-${System.currentTimeMillis()}.ndjson")
     file.bufferedWriter(Charsets.UTF_8).use { writer ->
         newestFirst.asReversed().forEach { event ->
             writer.appendLine(event.toJsonLine())
@@ -337,10 +356,19 @@ private fun writeFilteredRoomLogs(
     return FileProvider.getUriForFile(context, "${context.packageName}.diagnostics", file)
 }
 
+private val LOG_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
+
+/** Diagnostics store UTC instants; the log view shows the device's local time. */
+internal fun formatDiagnosticTime(timestamp: String): String =
+    runCatching {
+            Instant.parse(timestamp).atZone(ZoneId.systemDefault()).format(LOG_TIME_FORMATTER)
+        }
+        .getOrElse { timestamp.substringAfter('T').take(12) }
+
 @Composable
 private fun RoomLogRow(event: DiagnosticEvent) {
     var expanded by rememberSaveable(event.sequence) { mutableStateOf(false) }
-    val time = remember(event.timestamp) { event.timestamp.substringAfter('T').take(12) }
+    val time = remember(event.timestamp) { formatDiagnosticTime(event.timestamp) }
     val severityColor =
         when {
             event.severity.severityNumber >= 17 -> MaterialTheme.colorScheme.error

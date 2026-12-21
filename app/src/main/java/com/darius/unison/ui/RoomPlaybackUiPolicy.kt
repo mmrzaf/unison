@@ -122,7 +122,8 @@ internal object RoomPlaybackUiPolicy {
                 manualRejoinPending -> PrimaryControl.RECOVERING
                 outputInhibited &&
                     localInhibitionReason == LocalPlaybackInhibitionReason.AUDIO_FOCUS &&
-                    localAutomaticRejoinAllowed -> PrimaryControl.RECOVERING
+                    localAutomaticRejoinAllowed &&
+                    canonicalIsPlaying -> PrimaryControl.RECOVERING
                 outputInhibited -> PrimaryControl.REJOIN
                 currentPreparationBlocked || transferFailed -> PrimaryControl.PREPARE
                 waitingForSuccessor -> PrimaryControl.WAITING_FOR_NEXT

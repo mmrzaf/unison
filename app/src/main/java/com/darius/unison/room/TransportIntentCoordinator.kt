@@ -36,6 +36,7 @@ class TransportIntentCoordinator(
             val command: AppCommand.Transport,
             val completion: CompletableDeferred<Unit>,
             override val epoch: Long,
+            val sessionGeneration: Long = 0L,
         ) : Intent {
             override val commandId: String
                 get() = command.commandId
@@ -73,8 +74,16 @@ class TransportIntentCoordinator(
     private var sequence = 0L
     private val worker: Job = scope.launch { runLoop() }
 
-    fun submit(command: AppCommand.Transport, completion: CompletableDeferred<Unit>): Boolean =
-        input.trySend(Message.Submit(Intent.Local(command, completion, epoch.get()))).isSuccess
+    fun submit(
+        command: AppCommand.Transport,
+        completion: CompletableDeferred<Unit>,
+        sessionGeneration: Long = 0L,
+    ): Boolean =
+        input
+            .trySend(
+                Message.Submit(Intent.Local(command, completion, epoch.get(), sessionGeneration))
+            )
+            .isSuccess
 
     fun submit(generation: Long, command: UserCommand): Boolean =
         input.trySend(Message.Submit(Intent.Remote(generation, command, epoch.get()))).isSuccess

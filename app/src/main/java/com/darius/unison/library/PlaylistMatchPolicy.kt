@@ -48,7 +48,9 @@ object PlaylistMatchPolicy {
             if (titleMatches.isNotEmpty()) narrowed = titleMatches
         }
         if (durationSeconds != null) {
-            val expectedMs = durationSeconds * 1_000L
+            val expectedMs =
+                if (durationSeconds > Long.MAX_VALUE / 1_000L) Long.MAX_VALUE
+                else durationSeconds * 1_000L
             val durationMatches = narrowed.filter { candidate ->
                 candidate.durationMs > 0L &&
                     abs(candidate.durationMs - expectedMs) <= DURATION_TOLERANCE_MS

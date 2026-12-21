@@ -16,9 +16,14 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 
 internal const val UNISON_DATABASE_NAME = "unison.db"
+internal const val LOCAL_DATA_BASELINE = "1.3.0"
+private const val BASELINE_TRASH_PREFIX = "tracks-baseline-reset-"
+const val TRACK_SOURCE_MANAGED = "MANAGED_FILE"
+const val TRACK_SOURCE_LINKED = "LINKED_DOCUMENT"
 
 @Entity(
     tableName = "tracks",
@@ -59,11 +64,16 @@ data class TrackEntity(
                 onDelete = ForeignKey.CASCADE,
             )
         ],
-    indices = [Index("trackId"), Index("expiresAt")],
+    indices = [Index(value = ["trackId"], unique = true), Index("expiresAt")],
 )
 data class TrackSourceEntity(
     @PrimaryKey val sourceId: String,
     val trackId: String,
+    val sourceType: String,
+    val uri: String?,
+    val grantUri: String?,
+    val documentSizeBytes: Long?,
+    val documentLastModified: Long?,
     val retentionPolicy: String,
     val verified: Boolean,
     val lastVerifiedAt: Long?,
@@ -227,6 +237,42 @@ interface TrackSourceDao {
     suspend fun get(sourceId: String): TrackSourceEntity?
 
     @Query(
+        "SELECT * FROM track_sources WHERE trackId = :trackId " +
+            "AND sourceType = 'LINKED_DOCUMENT' LIMIT 1"
+    )
+    suspend fun linkedSourceForTrack(trackId: String): TrackSourceEntity?
+
+    @Query(
+        "SELECT COUNT(*) FROM track_sources " +
+            "WHERE trackId = :trackId AND sourceType = 'MANAGED_FILE'"
+    )
+    suspend fun countManagedForTrack(trackId: String): Int
+
+    @Query("SELECT * FROM track_sources WHERE sourceType = 'LINKED_DOCUMENT'")
+    suspend fun linkedSources(): List<TrackSourceEntity>
+
+    @Query(
+        "SELECT DISTINCT grantUri FROM track_sources " +
+            "WHERE sourceType = 'LINKED_DOCUMENT' AND grantUri IS NOT NULL"
+    )
+    suspend fun linkedGrantUris(): List<String>
+
+    @Query(
+        "SELECT COUNT(*) FROM track_sources " +
+            "WHERE sourceType = 'LINKED_DOCUMENT' AND grantUri = :grantUri"
+    )
+    suspend fun countLinkedByGrant(grantUri: String): Int
+
+    @Query("SELECT trackId FROM track_sources WHERE sourceType = 'LINKED_DOCUMENT'")
+    fun observeLinkedTrackIds(): Flow<List<String>>
+
+    @Query("SELECT trackId FROM track_sources WHERE sourceType = 'LINKED_DOCUMENT'")
+    suspend fun linkedTrackIds(): List<String>
+
+    @Query("DELETE FROM track_sources WHERE trackId = :trackId")
+    suspend fun deleteForTrack(trackId: String)
+
+    @Query(
         "SELECT * FROM track_sources WHERE expiresAt IS NOT NULL AND expiresAt <= :now " +
             "AND sourceId > :afterSourceId ORDER BY sourceId LIMIT :limit"
     )
@@ -265,7 +311,9 @@ interface TrackSourceDao {
     @Query(
         """
         SELECT COALESCE(SUM(sizeBytes), 0) FROM tracks
-        WHERE trackId IN (SELECT trackId FROM track_sources)
+        WHERE trackId IN (
+            SELECT trackId FROM track_sources WHERE sourceType = 'MANAGED_FILE'
+        )
     """
     )
     fun observeManagedBytes(): Flow<Long>
@@ -275,7 +323,7 @@ interface TrackSourceDao {
         SELECT COALESCE(SUM(sizeBytes), 0) FROM tracks
         WHERE trackId IN (
             SELECT trackId FROM track_sources
-            WHERE retentionPolicy = 'KEEP_IN_LIBRARY'
+            WHERE sourceType = 'MANAGED_FILE' AND retentionPolicy = 'KEEP_IN_LIBRARY'
         )
     """
     )
@@ -286,7 +334,7 @@ interface TrackSourceDao {
         SELECT COALESCE(SUM(sizeBytes), 0) FROM tracks
         WHERE trackId IN (
             SELECT trackId FROM track_sources
-            WHERE retentionPolicy = 'TEMPORARY_24_HOURS'
+            WHERE sourceType = 'MANAGED_FILE' AND retentionPolicy = 'TEMPORARY_24_HOURS'
         )
     """
     )
@@ -396,12 +444,60 @@ abstract class UnisonDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
 
     companion object {
-        fun create(context: Context): UnisonDatabase =
-            Room.databaseBuilder(
+        fun create(context: Context): UnisonDatabase {
+            resetOldBaselineIfNeeded(context)
+            return Room.databaseBuilder(
                     context.applicationContext,
                     UnisonDatabase::class.java,
                     UNISON_DATABASE_NAME,
                 )
                 .build()
+        }
+
+        /** Deletes managed audio moved aside by a baseline reset without blocking first frame. */
+        internal fun cleanupBaselineTrash(filesDir: File) {
+            filesDir
+                .listFiles()
+                .orEmpty()
+                .filter { it.name.startsWith(BASELINE_TRASH_PREFIX) }
+                .forEach { it.deleteRecursively() }
+        }
+
+        private fun resetOldBaselineIfNeeded(context: Context) {
+            val appContext = context.applicationContext
+            val marker = File(appContext.filesDir, "local-data-baseline")
+            val current = runCatching { marker.readText() }.getOrNull()
+            if (current == LOCAL_DATA_BASELINE) return
+            val databasePath = appContext.getDatabasePath(UNISON_DATABASE_NAME)
+            val databaseFiles =
+                listOf("", "-wal", "-shm", "-journal").map { File(databasePath.path + it) }
+            if (databaseFiles.any(File::exists)) {
+                check(appContext.deleteDatabase(UNISON_DATABASE_NAME)) {
+                    "Could not clear the previous local database"
+                }
+                check(databaseFiles.none(File::exists)) {
+                    "Could not clear the previous local database"
+                }
+            }
+            val tracks = File(appContext.filesDir, "tracks")
+            if (tracks.exists()) {
+                val trash =
+                    File(
+                        appContext.filesDir,
+                        "$BASELINE_TRASH_PREFIX${System.currentTimeMillis()}-${System.nanoTime()}",
+                    )
+                check(tracks.renameTo(trash)) { "Could not move previous managed audio" }
+            }
+            check(
+                runCatching {
+                        marker.parentFile?.mkdirs()
+                        marker.writeText(LOCAL_DATA_BASELINE)
+                        marker.readText() == LOCAL_DATA_BASELINE
+                    }
+                    .getOrDefault(false)
+            ) {
+                "Could not record the local data baseline"
+            }
+        }
     }
 }

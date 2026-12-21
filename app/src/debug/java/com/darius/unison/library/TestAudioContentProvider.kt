@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.darius.unison.BuildConfig
@@ -26,7 +27,11 @@ class TestAudioContentProvider : ContentProvider() {
     ): Cursor {
         val columns =
             projection?.let { it.toList() }
-                ?: listOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+                ?: listOf(
+                    OpenableColumns.DISPLAY_NAME,
+                    OpenableColumns.SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                )
         val cursor = MatrixCursor(columns.toTypedArray())
         val row = cursor.newRow()
         val scenario = scenario(uri)
@@ -34,6 +39,9 @@ class TestAudioContentProvider : ContentProvider() {
             when (column) {
                 OpenableColumns.DISPLAY_NAME -> row.add("$scenario.mp3")
                 OpenableColumns.SIZE -> row.add(declaredSize(scenario))
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED ->
+                    row.add(BASE_MODIFIED + modifiedOffsets.getOrDefault(scenario, 0L))
+                DocumentsContract.Document.COLUMN_FLAGS -> row.add(0)
                 else -> row.add(null)
             }
         }
@@ -74,10 +82,19 @@ class TestAudioContentProvider : ContentProvider() {
     companion object {
         val AUTHORITY = "${BuildConfig.APPLICATION_ID}.test.audio"
         const val PAYLOAD_SIZE = 8 * 1024
+        private const val BASE_MODIFIED = 1_700_000_000_000L
+        private val modifiedOffsets = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        /** Changes the provider-reported modification time without changing the bytes. */
+        fun touch(scenario: String) {
+            modifiedOffsets.merge(scenario, 1_000L, Long::plus)
+        }
 
         fun uri(scenario: String): Uri = "content://$AUTHORITY/$scenario".toUri()
 
         fun payload(scenario: String): ByteArray =
-            ByteArray(PAYLOAD_SIZE) { index -> ((index * 31 + scenario.length) and 0xff).toByte() }
+            ByteArray(PAYLOAD_SIZE) { index ->
+                ((index * 31 + scenario.hashCode()) and 0xff).toByte()
+            }
     }
 }

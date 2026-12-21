@@ -1,31 +1,31 @@
 package com.darius.unison.room
 
 import com.darius.unison.model.TrackId
-import java.io.File
+import com.darius.unison.room.port.PlaybackSource
 
 /**
- * This phone's verified media files for the current room session. The room actor is its only reader
- * and writer, so player work receives resolved files instead of reading storage itself. A missing
- * key means "not probed yet"; a null value means "probed and unavailable".
+ * This phone's verified media sources for the current room session. The room actor is its only
+ * reader and writer, so player work receives resolved URIs instead of reading storage itself. A
+ * missing key means "not probed yet"; a null value means "probed and unavailable".
  */
 internal class LocalMediaIndex {
-    private val files = mutableMapOf<TrackId, File?>()
+    private val sources = mutableMapOf<TrackId, PlaybackSource?>()
 
-    fun markAvailable(trackId: TrackId, file: File) {
-        files[trackId] = file
+    fun markAvailable(trackId: TrackId, source: PlaybackSource) {
+        sources[trackId] = source
     }
 
     fun markUnavailable(trackId: TrackId) {
-        files[trackId] = null
+        sources[trackId] = null
     }
 
-    fun isProbed(trackId: TrackId): Boolean = files.containsKey(trackId)
+    fun isProbed(trackId: TrackId): Boolean = sources.containsKey(trackId)
 
-    fun file(trackId: TrackId): File? = files[trackId]
+    fun source(trackId: TrackId): PlaybackSource? = sources[trackId]
 
-    fun isAvailable(trackId: TrackId): Boolean = files[trackId] != null
+    fun isAvailable(trackId: TrackId): Boolean = sources[trackId] != null
 
-    fun availableTrackIds(): Set<TrackId> = files.filterValues { it != null }.keys.toSet()
+    fun availableTrackIds(): Set<TrackId> = sources.filterValues { it != null }.keys.toSet()
 
-    fun clear() = files.clear()
+    fun clear() = sources.clear()
 }

@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.3.0
+
+Unison: local-first, synchronized music playback across nearby Android phones.
+
+### Local library and linked music
+
+- 1.3.0 is a fresh local-data baseline. Upgrading from 1.2.0 clears the local library, playlists and
+  managed audio; wire protocol remains Protocol 1.
+- Eligible local documents chosen through the picker, folder tree or M3U folder are linked in place
+  with one explicit source per track, validated by size and modification time before playback or
+  upload. Changed or missing files surface a Locate file or Remove action; re-picking requires the
+  same content hash. Linked files can also be copied into Unison-owned storage.
+- Share-intent and received tracks stay managed copies. Persisted SAF grants are reconciled at startup
+  and capped below the platform limit, and temporary linked grants are released when the source
+  expires.
+- Unified import destination sheet for picker, share, M3U and recursive SAF folder imports. Duplicate
+  track ids are skipped and reported across imports, playlists and the room queue. Re-importing an
+  eligible local document that was previously managed converts it to a linked source and removes
+  the managed copy.
+- Import results report what the import itself did: songs linked, copied, and skipped as duplicates.
+  When files are copied only because Android's remembered-file budget is used up (256 grants; a
+  folder counts as one), the message says so and points to folder import, which links any number of
+  files under one grant.
+- Linked-source checks read the provider's size and modification time and open a document only when
+  the provider omits them, so validating a large library does not touch every file. Resumed linked
+  uploads seek instead of re-reading the prefix.
+- Folder imports and oversized queue additions offer All / First N / Random N selection. Random N
+  selects across the full source and shuffles insertion order with a seeded RNG.
+
+### Playback and reliability
+
+- Player-facing queue refresh and local source resolution live in a playback director backed by one
+  descriptor-based playback/upload source abstraction for managed files and linked documents.
+- Correctness hardening across the room actor and session provenance, atomic source
+  publication/deletion, storage verification races, network EOF/address/admission lifecycle,
+  canonical command bookkeeping, snapshot recovery, synchronization reporting, retry deadlines,
+  probe demand scoping and bounded transfer bookkeeping.
+- Diagnostics show local time and guard failed share operations; unknown track durations display as
+  unknown; selection and playback controls retain accessibility and touch-target sizing.
+
+### Compatibility
+
+- Wire protocol: Protocol 1. Local database schema: 1 (fresh 1.3.0 baseline).
+- Android 11 (API 30) or newer; target API 33.
+
 ## 1.2.0
 
 Unison: local-first, synchronized music playback across nearby Android phones.

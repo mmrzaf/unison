@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.UploadFile
@@ -67,9 +68,11 @@ internal fun RoomAddMusicSheet(
     onPickerQueryChange: (String) -> Unit,
     onChooseFiles: () -> Unit,
     onImportM3u: () -> Unit,
+    onImportFolder: () -> Unit,
     onSelectAllTracks: (String, (Set<TrackId>) -> Unit) -> Unit,
     onAddSelection: (Boolean, List<String>, List<TrackId>, Boolean) -> Unit,
     onDismiss: () -> Unit,
+    linkedTrackIds: Set<TrackId> = emptySet(),
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val pickerQuery by pickerQueryState.collectAsStateWithLifecycle()
@@ -135,10 +138,7 @@ internal fun RoomAddMusicSheet(
         selectedTracks = if (selected) selectedTracks + trackId else selectedTracks - trackId
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
@@ -184,6 +184,14 @@ internal fun RoomAddMusicSheet(
                             onClick = {
                                 actionsOpen = false
                                 onImportM3u()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Import folder") },
+                            leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                            onClick = {
+                                actionsOpen = false
+                                onImportFolder()
                             },
                         )
                     }
@@ -380,7 +388,11 @@ internal fun RoomAddMusicSheet(
                                             Text(
                                                 listOfNotNull(
                                                         track.artist?.takeIf(String::isNotBlank),
-                                                        formatDuration(track.durationMs),
+                                                        formatTrackDuration(track.durationMs),
+                                                        "Linked"
+                                                            .takeIf {
+                                                                track.trackId in linkedTrackIds
+                                                            },
                                                     )
                                                     .joinToString(" • "),
                                                 maxLines = 1,
@@ -432,7 +444,7 @@ internal fun RoomAddMusicSheet(
 
             HorizontalDivider()
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(

@@ -71,6 +71,7 @@ internal fun SharedRoomScreen(
     pickerQueryState: StateFlow<String>,
     diagnosticRevision: StateFlow<Long>,
     actions: SharedRoomActions,
+    linkedTrackIds: Set<TrackId> = emptySet(),
 ) {
     val snapshot = room.snapshot
     if (snapshot == null) {
@@ -132,14 +133,8 @@ internal fun SharedRoomScreen(
             )
         }
     val displayedPlaying = transportControls.displayedPlaying
-    var optimisticAction by
-        remember(snapshot.roomId) {
-            mutableStateOf<TransportAction?>(null)
-        }
-    var optimisticQueueItemId by
-        remember(snapshot.roomId) {
-            mutableStateOf<QueueItemId?>(null)
-        }
+    var optimisticAction by remember(snapshot.roomId) { mutableStateOf<TransportAction?>(null) }
+    var optimisticQueueItemId by remember(snapshot.roomId) { mutableStateOf<QueueItemId?>(null) }
     val canonicalActiveStatus = transportStatus?.takeIf { it.active }
     val feedbackAction = canonicalActiveStatus?.action ?: optimisticAction
     val feedbackQueueItemId = canonicalActiveStatus?.queueItemId ?: optimisticQueueItemId
@@ -299,9 +294,7 @@ internal fun SharedRoomScreen(
             queueIndexByLazyKey[item.key]
         }
 
-    LaunchedEffect(snapshot.queueRevision) {
-        if (drag.draggedIndex != null) drag.reset()
-    }
+    LaunchedEffect(snapshot.queueRevision) { if (drag.draggedIndex != null) drag.reset() }
     LaunchedEffect(queueQuery) {
         if (queueQuery.isNotBlank()) {
             drag.reset()
@@ -692,6 +685,7 @@ internal fun SharedRoomScreen(
             pickerQueryState = pickerQueryState,
             playlists = playlists,
             libraryTotalCount = libraryTotalCount,
+            linkedTrackIds = linkedTrackIds,
             onPickerQueryChange = actions.queue.pickerQueryChange,
             onChooseFiles = {
                 showAddMusic = false
@@ -700,6 +694,10 @@ internal fun SharedRoomScreen(
             onImportM3u = {
                 showAddMusic = false
                 actions.queue.importM3u()
+            },
+            onImportFolder = {
+                showAddMusic = false
+                actions.queue.importFolder()
             },
             onSelectAllTracks = actions.queue.selectAllTracks,
             onAddSelection = { includeAllMusic, playlistIds, trackIds, insertAfterCurrent ->

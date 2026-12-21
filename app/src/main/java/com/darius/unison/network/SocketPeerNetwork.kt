@@ -92,16 +92,16 @@ class SocketPeerNetwork(
     }
 
     private suspend fun handleInbound(socket: Socket, handler: PeerNetwork.Handler) {
+        val remote = socket.inetAddress
+        if (remote.isLoopbackAddress || !NetworkAddressPolicy.isAllowed(remote)) {
+            runCatching { socket.close() }
+            return
+        }
         socketProvider.observeInboundSocket(socket)
         withContext(dispatcher) {
             socket.tcpNoDelay = true
             socket.keepAlive = true
             socket.soTimeout = HANDSHAKE_TIMEOUT_MS
-        }
-        val remote = socket.inetAddress
-        if (!NetworkAddressPolicy.isAllowed(remote)) {
-            runCatching { socket.close() }
-            return
         }
         val channel = SocketHandshakeChannel(socket, remote.hostAddress ?: "", dispatcher)
         try {

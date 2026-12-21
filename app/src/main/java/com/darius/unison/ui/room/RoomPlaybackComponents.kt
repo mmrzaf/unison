@@ -241,7 +241,7 @@ internal fun RoomSeekSlider(
     Column(Modifier.fillMaxWidth()) {
         BoxWithConstraints(
             Modifier.fillMaxWidth()
-                .height(30.dp)
+                .height(48.dp)
                 .progressSemantics(displayedPosition, 0f..durationMs.toFloat())
                 .then(gestures)
         ) {
@@ -354,7 +354,10 @@ internal fun TransportPrimaryButton(
         ) {
             if (busy) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(if (compact) 20.dp else 28.dp),
+                    modifier =
+                        Modifier.size(if (compact) 20.dp else 28.dp).semantics {
+                            this.contentDescription = contentDescription
+                        },
                     strokeWidth = if (compact) 2.dp else 3.dp,
                 )
             } else {
@@ -568,7 +571,7 @@ internal fun QueueRow(
                 )
             }
         }
-        val durationLabel = remember(track.durationMs) { formatDuration(track.durationMs) }
+        val durationLabel = remember(track.durationMs) { formatTrackDuration(track.durationMs) }
         Text(
             durationLabel,
             style = MaterialTheme.typography.labelSmall,

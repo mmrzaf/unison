@@ -387,6 +387,10 @@ object RoomReducer {
         if (tracks.size > MAX_TRACKS_PER_COMMAND)
             return Decision.Rejected("Add fewer songs at a time")
         if (tracks.any { !it.isValidForRoom() }) return Decision.Rejected("Invalid song metadata")
+        val existingTrackIds = snapshot.queue.mapTo(hashSetOf()) { it.track.trackId }
+        val newTracks =
+            tracks.distinctBy { it.trackId }.filterNot { it.trackId in existingTrackIds }
+        if (newTracks.isEmpty()) return Decision.Rejected("Those songs are already in the queue")
         val remainingCapacity = (MAX_QUEUE_ITEMS - snapshot.queue.size).coerceAtLeast(0)
         if (remainingCapacity == 0) return Decision.Rejected("The room queue is full")
         val insertionIndex =
@@ -397,7 +401,7 @@ object RoomReducer {
             } else snapshot.queue.size
         val sequence = snapshot.sequence + 1
         val items =
-            tracks.take(remainingCapacity).map { track ->
+            newTracks.take(remainingCapacity).map { track ->
                 QueueItem.create(track, peerId, sequence)
             }
         if (items.isEmpty()) return Decision.Rejected("No songs were added")

@@ -31,13 +31,17 @@ class ImportManager(
     suspend fun importAudio(
         uris: List<Uri>,
         retentionPolicy: RetentionPolicy = RetentionPolicy.KEEP_IN_LIBRARY,
+        allowLinked: Boolean = true,
+        grantHint: Uri? = null,
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> },
     ): ImportResult = coroutineScope {
         val uniqueUris = uris.distinct()
-        if (uniqueUris.isEmpty()) return@coroutineScope ImportResult(emptyList(), emptyList())
+        if (uniqueUris.isEmpty()) {
+            return@coroutineScope ImportResult(emptyList(), emptyList(), skippedCount = 0)
+        }
         val jobs = Channel<IndexedValue<Uri>>(capacity = IMPORT_BUFFER_SIZE)
         val progressEvents = Channel<Unit>(capacity = IMPORT_BUFFER_SIZE)
-        val results = arrayOfNulls<Result<TrackDescriptor>>(uniqueUris.size)
+        val results = arrayOfNulls<Result<ImportedTrack>>(uniqueUris.size)
         onProgress(0, uniqueUris.size)
         val progressCollector = launch {
             repeat(uniqueUris.size) { completed ->
@@ -58,7 +62,14 @@ class ImportManager(
                     for ((index, uri) in jobs) {
                         results[index] =
                             try {
-                                Result.success(trackRepository.importUri(uri, retentionPolicy))
+                                Result.success(
+                                    trackRepository.importUriWithStatus(
+                                        uri,
+                                        retentionPolicy,
+                                        allowLinked,
+                                        grantHint,
+                                    )
+                                )
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
@@ -73,11 +84,59 @@ class ImportManager(
         progressCollector.join()
         progressEvents.close()
         val completedResults = results.filterNotNull()
+        val successes = completedResults.mapNotNull(Result<ImportedTrack>::getOrNull)
+        val summary = ImportSummary.of(successes)
         ImportResult(
-            tracks = completedResults.mapNotNull(Result<TrackDescriptor>::getOrNull),
+            tracks = summary.tracks.map { it.descriptor },
             errors = completedResults.mapNotNull { it.exceptionOrNull()?.toUserMessage() },
+            skippedCount = summary.skippedCount,
+            linkedCount = summary.count(ImportStorage.LINKED),
+            copiedCount = summary.count(ImportStorage.COPIED),
+            linkLimitedCount = summary.count(ImportStorage.COPIED_LINK_LIMIT),
         )
     }
+
+    /** Lists supported local audio documents in a chosen SAF tree without importing them yet. */
+    suspend fun listAudioUris(treeUri: Uri): List<Uri> =
+        withContext(Dispatchers.IO) {
+            val root =
+                DocumentFile.fromTreeUri(context, treeUri)
+                    ?: error("Unable to read selected music folder")
+            check(root.isDirectory && root.canRead()) { "Selected folder cannot be read" }
+            val found = mutableListOf<Uri>()
+            val queue = ArrayDeque<FolderDirectory>()
+            queue.add(FolderDirectory(root, 0))
+            var visited = 0
+            while (queue.isNotEmpty() && visited < MAX_FOLDER_DOCUMENTS) {
+                currentCoroutineContext().ensureActive()
+                val current = queue.removeFirst()
+                if (current.depth > MAX_TREE_DEPTH) continue
+                val children =
+                    runCatching { current.document.listFiles() }
+                        .getOrDefault(emptyArray())
+                        .sortedBy { it.name.orEmpty().lowercase(Locale.ROOT) }
+                for (child in children) {
+                    if (++visited > MAX_FOLDER_DOCUMENTS) break
+                    if (child.isDirectory) {
+                        queue.add(FolderDirectory(child, current.depth + 1))
+                    } else if (child.isFile && child.canRead()) {
+                        val extension =
+                            child.name.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        val mime = runCatching { child.type }.getOrNull()
+                        if (
+                            extension in SUPPORTED_FOLDER_EXTENSIONS ||
+                                mime?.startsWith("audio/", ignoreCase = true) == true
+                        ) {
+                            found += child.uri
+                        }
+                    }
+                }
+                if (visited % CANCELLATION_YIELD_INTERVAL == 0) yield()
+            }
+            found
+        }
+
+    private data class FolderDirectory(val document: DocumentFile, val depth: Int)
 
     /**
      * Imports an M3U/M3U8 while preserving source order. Ambiguous metadata matches are returned to
@@ -89,6 +148,7 @@ class ImportManager(
         musicTreeUri: Uri? = null,
         existingPlaylistId: String? = null,
         manualSelections: Map<Int, TrackId> = emptyMap(),
+        allowLinked: Boolean = true,
         onProgress: suspend (LibraryImportProgress) -> Unit = {},
     ): M3uImportResult =
         withContext(Dispatchers.IO) {
@@ -164,7 +224,14 @@ class ImportManager(
                 currentCoroutineContext().ensureActive()
                 when (
                     val resolution =
-                        resolveEntry(entry, baseDirectory, treeIndex, manualSelections[index])
+                        resolveEntry(
+                            entry,
+                            baseDirectory,
+                            treeIndex,
+                            manualSelections[index],
+                            musicTreeUri,
+                            allowLinked,
+                        )
                 ) {
                     is EntryResolution.Resolved ->
                         resolved += M3uResolvedEntry(index, entry, resolution.track)
@@ -222,6 +289,8 @@ class ImportManager(
         baseDirectory: File?,
         treeIndex: TreeIndex?,
         manualSelection: TrackId?,
+        treeGrantUri: Uri?,
+        allowLinked: Boolean,
     ): EntryResolution {
         manualSelection?.let { selected ->
             trackRepository.get(selected)?.let {
@@ -235,7 +304,12 @@ class ImportManager(
         val parsed = runCatching { reference.toUri() }.getOrNull()
         when (parsed?.scheme?.lowercase(Locale.ROOT)) {
             "content" ->
-                suspendResult { trackRepository.importUri(parsed) }
+                suspendResult {
+                        trackRepository.importUri(
+                            parsed,
+                            allowLinked = allowLinked,
+                        )
+                    }
                     .getOrNull()
                     ?.let {
                         return EntryResolution.Resolved(it)
@@ -262,7 +336,11 @@ class ImportManager(
         when (val treeResolution = treeIndex?.resolve(reference)) {
             is TreeResolution.Found ->
                 suspendResult {
-                        trackRepository.importUri(treeResolution.document.uri)
+                        trackRepository.importUri(
+                            treeResolution.document.uri,
+                            allowLinked = allowLinked,
+                            grantHint = if (allowLinked) treeGrantUri else null,
+                        )
                     }
                     .getOrNull()
                     ?.let {
@@ -484,14 +562,54 @@ class ImportManager(
 
     private companion object {
         const val MAX_INDEXED_DOCUMENTS = 20_000
+        const val MAX_FOLDER_DOCUMENTS = 20_000
         const val MAX_TREE_DEPTH = 24
+        val SUPPORTED_FOLDER_EXTENSIONS =
+            setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "amr", "3gp", "mp4")
         const val IMPORT_WORKERS = 2
         const val IMPORT_BUFFER_SIZE = 8
         const val CANCELLATION_YIELD_INTERVAL = 32
     }
 }
 
+/**
+ * Outcome of an audio import. [linkedCount], [copiedCount] and [linkLimitedCount] describe only the
+ * songs this import added; duplicates of songs Unison already had are in [skippedCount].
+ */
 data class ImportResult(
     val tracks: List<TrackDescriptor>,
     val errors: List<String>,
+    val skippedCount: Int = 0,
+    val linkedCount: Int = 0,
+    val copiedCount: Int = 0,
+    val linkLimitedCount: Int = 0,
 )
+
+/** Collapses per-document outcomes into unique tracks; duplicates keep the creating outcome. */
+internal class ImportSummary
+private constructor(val tracks: List<ImportedTrack>, val skippedCount: Int) {
+    fun count(storage: ImportStorage): Int = tracks.count { it.created && it.storage == storage }
+
+    companion object {
+        fun of(outcomes: List<ImportedTrack>): ImportSummary {
+            val unique = LinkedHashMap<TrackId, ImportedTrack>()
+            var skipped = 0
+            for (outcome in outcomes) {
+                val id = outcome.descriptor.trackId
+                val previous = unique[id]
+                when {
+                    previous == null -> unique[id] = outcome
+                    // The outcome that added the song represents it; every other one is skipped.
+                    outcome.created && !previous.created -> {
+                        unique[id] = outcome
+                        skipped += 1
+                    }
+                    else -> skipped += 1
+                }
+            }
+            // A song that already existed is skipped even when it appeared only once.
+            skipped += unique.values.count { !it.created }
+            return ImportSummary(unique.values.toList(), skipped)
+        }
+    }
+}

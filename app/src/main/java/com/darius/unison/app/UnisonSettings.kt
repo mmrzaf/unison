@@ -130,10 +130,12 @@ class UnisonSettings(context: Context, private val log: DiagnosticLog) : Identit
         value.length in 16..128 && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
     override suspend fun saveDisplayName(name: String) {
-        val safe = normalizeDisplayName(name)
-        dataStore.edit {
-            it[Keys.displayName] = safe
-            it[Keys.onboardingComplete] = true
+        identityMutex.withLock {
+            val safe = normalizeDisplayName(name)
+            dataStore.edit {
+                it[Keys.displayName] = safe
+                it[Keys.onboardingComplete] = true
+            }
         }
     }
 

@@ -9,7 +9,6 @@ import com.darius.unison.model.LocalPlaybackParticipation
 import com.darius.unison.model.MemberSnapshot
 import com.darius.unison.model.PeerEndpoint
 import com.darius.unison.model.PeerId
-import com.darius.unison.model.QueueItem
 import com.darius.unison.model.QueueItemId
 import com.darius.unison.model.RoomIssue
 import com.darius.unison.model.RoomIssueCode
@@ -33,7 +32,6 @@ import com.darius.unison.network.DiscoveredRoomRegistry
 import com.darius.unison.network.NsdDiscoveryEvent
 import com.darius.unison.network.NsdDiscoveryException
 import com.darius.unison.network.PeerNetwork
-import com.darius.unison.playback.LocalPlayableItem
 import com.darius.unison.playback.PlaybackActivityState
 import com.darius.unison.playback.PlaybackEffectQueue
 import com.darius.unison.playback.PlaybackFailure
@@ -59,6 +57,7 @@ import com.darius.unison.protocol.SnapshotValidationContext
 import com.darius.unison.protocol.SnapshotValidationResult
 import com.darius.unison.protocol.TransferFailureBlame
 import com.darius.unison.protocol.TransferFailureCode
+import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.room.port.PowerDemand
 import com.darius.unison.room.port.RoomPorts
 import com.darius.unison.room.port.TransferHost
@@ -69,7 +68,6 @@ import com.darius.unison.sync.ClockSyncEngine
 import com.darius.unison.sync.SynchronizationDiagnostics
 import com.darius.unison.sync.SynchronizationEventFactory
 import com.darius.unison.transfer.TransferCapacityPolicy
-import java.io.File
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -117,6 +115,18 @@ class RoomRuntime(
         val resumeWhenReady: Boolean,
         val commandId: String? = null,
         val requestedBy: PeerId? = null,
+    )
+
+    /**
+     * Immutable admission view published by the actor. Network admission reads this snapshot
+     * instead of racing the actor's mutable room fields.
+     */
+    private data class AdmissionState(
+        val snapshot: RoomSnapshot?,
+        val coordinator: Boolean,
+        val identity: LocalIdentity?,
+        val roomPin: String?,
+        val roomSecret: ByteArray?,
     )
 
     private val log = ports.log
@@ -167,6 +177,7 @@ class RoomRuntime(
     private var roomPin: String? = null
     private var coordinatorPeerId: PeerId? = null
     private var coordinatorConnection: ControlConnection? = null
+    @Volatile private var admissionState = AdmissionState(null, false, null, null, null)
     private val peers = PeerRegistry<ControlConnection>()
     private val peerPlaybackHealth = PeerPlaybackHealthRegistry(readyLeaseNs = CLOCK_READY_LEASE_NS)
     private val transferCapacityPolicy = TransferCapacityPolicy.DEFAULT
@@ -197,11 +208,11 @@ class RoomRuntime(
     private val envelopeReplayProtector = EnvelopeReplayProtector()
     private val admission =
         ControlAdmissionController(
-            snapshot = { engine?.snapshot() },
-            isCoordinator = ::isCoordinator,
-            localIdentity = { identity },
-            roomPin = { roomPin },
-            roomSecret = { roomSecret },
+            snapshot = { admissionState.snapshot },
+            isCoordinator = { admissionState.coordinator },
+            localIdentity = { admissionState.identity ?: error("Room identity is unavailable") },
+            roomPin = { admissionState.roomPin },
+            roomSecret = { admissionState.roomSecret },
             sessionGeneration = { sessionJobs.generation },
             log = log,
             onEnvelope = ::enqueueEnvelope,
@@ -264,6 +275,17 @@ class RoomRuntime(
                 event.completionOrNull()?.completeExceptionally(error)
             },
             onDropped = { event, cause ->
+                when (event) {
+                    is RoomEvent.InitialJoinConnected -> {
+                        event.connected.connection.closeSilently()
+                        event.connected.roomSecret.fill(0)
+                    }
+                    is RoomEvent.ReconnectSucceeded -> {
+                        event.connected.connection.closeSilently()
+                        event.connected.roomSecret.fill(0)
+                    }
+                    else -> Unit
+                }
                 event.completionOrNull()?.completeExceptionally(cause)
             },
             onHandled = { event, durationNs ->
@@ -403,7 +425,17 @@ class RoomRuntime(
     private var explicitPreparationQueueItemIds: Set<QueueItemId> = emptySet()
     private var playbackReadinessQueueRevision: Long = -1L
     private var desiredTransferDemands: Map<TrackId, TransferDemand> = emptyMap()
-    private val localMedia = LocalMediaIndex()
+    private val playbackDirector =
+        PlaybackDirector(
+            tracks = ports.tracks,
+            player = player,
+            playerExecutor = playerExecutor,
+            clock = clock,
+            clockSync = clockSync,
+            ioDispatcher = ports.ioDispatcher,
+            isCoordinator = ::isCoordinator,
+            diagnostics = diagnostics,
+        )
     private var pendingSuccessor: PendingSuccessor? = null
     private var terminalNaturalPause: TerminalNaturalPause? = null
     private val localTransportCommandIds = LinkedHashSet<String>()
@@ -420,7 +452,16 @@ class RoomRuntime(
 
     private suspend fun processRoomEvent(event: RoomEvent) {
         when (event) {
-            is RoomEvent.AppCommandReceived ->
+            is RoomEvent.AppCommandReceived -> {
+                if (
+                    event.sessionGeneration != null &&
+                        event.sessionGeneration != sessionJobs.generation &&
+                        event.command.requiresCurrentSessionGeneration()
+                ) {
+                    logStaleSessionCommand(event)
+                    completeEvent(event.completion) { Unit }
+                    return
+                }
                 when (event.command) {
                     is AppCommand.AddTracks ->
                         beginTrackPreparation(
@@ -431,13 +472,27 @@ class RoomRuntime(
                         )
                     else -> completeEvent(event.completion) { handleAppCommand(event.command) }
                 }
+            }
 
-            is RoomEvent.LocalTransportSubmitted ->
-                completeEvent(event.completion) {
-                    rememberLocalTransport(event.command)
+            is RoomEvent.LocalTransportSubmitted -> {
+                if (
+                    event.sessionGeneration != null &&
+                        event.sessionGeneration != sessionJobs.generation
+                ) {
+                    completeEvent(event.completion) { Unit }
+                    return
                 }
+                completeEvent(event.completion) { rememberLocalTransport(event.command) }
+            }
 
-            is RoomEvent.LocalTransportSuperseded ->
+            is RoomEvent.LocalTransportSuperseded -> {
+                if (
+                    event.sessionGeneration != null &&
+                        event.sessionGeneration != sessionJobs.generation
+                ) {
+                    completeEvent(event.completion) { Unit }
+                    return
+                }
                 completeEvent(event.completion) {
                     updateLocalTransportPhase(
                         event.command.commandId,
@@ -445,6 +500,7 @@ class RoomRuntime(
                         "Replaced by a newer action",
                     )
                 }
+            }
 
             is RoomEvent.NetworkEnvelopeReceived ->
                 completeEvent(event.completion) {
@@ -482,9 +538,7 @@ class RoomRuntime(
                 processPeerDisconnectGraceExpired(event.generation, event.peerId)
 
             is RoomEvent.CoordinatorCommandReceived ->
-                completeEvent(event.completion) {
-                    applyCoordinatorCommand(event.command)
-                }
+                completeEvent(event.completion) { applyCoordinatorCommand(event.command) }
 
             is RoomEvent.CoordinatorTransportSuperseded -> {
                 if (sessionJobs.isCurrent(event.generation)) {
@@ -493,14 +547,10 @@ class RoomRuntime(
             }
 
             is RoomEvent.CanonicalMutationRequested ->
-                completeEvent(event.completion) {
-                    applyCanonicalMutation(event.body)
-                }
+                completeEvent(event.completion) { applyCanonicalMutation(event.body) }
 
             is RoomEvent.TracksPrepared ->
-                completeEvent(event.completion) {
-                    applyPreparedTracks(event)
-                }
+                completeEvent(event.completion) { applyPreparedTracks(event) }
 
             is RoomEvent.LocalAddressChanged -> processLocalAddressChanged(event.address)
             is RoomEvent.HotspotChanged -> processHotspotChanged(event.value, event.address)
@@ -561,7 +611,7 @@ class RoomRuntime(
             }
             is RoomEvent.TransferCompleted -> {
                 if (sessionJobs.isCurrent(event.generation)) {
-                    onLocalTrackReady(event.descriptor, event.file)
+                    onLocalTrackReady(event.descriptor, event.source)
                 } else {
                     logStaleSessionEvent("TransferCompleted", event.generation)
                 }
@@ -606,6 +656,37 @@ class RoomRuntime(
                 )
             }
         }
+    }
+
+    private fun AppCommand.requiresCurrentSessionGeneration(): Boolean =
+        when (this) {
+            is AppCommand.CreateRoom,
+            is AppCommand.JoinRoom,
+            AppCommand.StartDiscovery,
+            AppCommand.StopDiscovery,
+            AppCommand.LeaveRoom,
+            AppCommand.CreateOfflineNetwork,
+            AppCommand.StopOfflineNetwork,
+            is AppCommand.SaveDisplayName -> false
+            is AppCommand.Transport,
+            is AppCommand.AddTracks,
+            is AppCommand.PrepareQueueItem,
+            AppCommand.ShuffleQueue,
+            is AppCommand.SetRepeat,
+            is AppCommand.RemoveQueueItem,
+            is AppCommand.MoveQueueItem,
+            is AppCommand.MoveQueueItemNext,
+            AppCommand.ClearPlayed,
+            AppCommand.ClearQueue -> true
+        }
+
+    private fun logStaleSessionCommand(event: RoomEvent.AppCommandReceived) {
+        diagnostics.debug(
+            "room.command.stale_session",
+            "command.type" to event.command::class.simpleName,
+            "command.session_generation" to event.sessionGeneration,
+            "room.session_generation" to sessionJobs.generation,
+        )
     }
 
     private fun logStaleSessionEvent(eventType: String, eventGeneration: Long) {
@@ -753,9 +834,7 @@ class RoomRuntime(
                     setPlaybackSpeed(1f)
                 }
             }
-            .onFailure { error ->
-                diagnostics.warn("playback.connection_pause.failed", error)
-            }
+            .onFailure { error -> diagnostics.warn("playback.connection_pause.failed", error) }
     }
 
     private fun restoreConnectedLifecycle(message: String) {
@@ -794,10 +873,7 @@ class RoomRuntime(
         val generation = sessionJobs.generation
         peerDisconnectGraceJobs[peerId] = launchSessionJob {
             delay(RoomReconnectPolicy.PEER_DISCONNECT_GRACE_MS)
-            submitSessionEvent(
-                generation,
-                RoomEvent.PeerDisconnectGraceExpired(generation, peerId),
-            )
+            submitSessionEvent(generation, RoomEvent.PeerDisconnectGraceExpired(generation, peerId))
         }
     }
 
@@ -818,10 +894,7 @@ class RoomRuntime(
         assignEligibleTransfers()
         reevaluateAllPreparation()
         broadcast(ProtocolBody.PeerDirectory(peerDirectory.values.toList()))
-        diagnostics.info(
-            "room.peer.removed_after_disconnect",
-            "peer.id" to peerId.value.take(12),
-        )
+        diagnostics.info("room.peer.removed_after_disconnect", "peer.id" to peerId.value.take(12))
     }
 
     private suspend fun processPlayerTransition(value: PlayerState) {
@@ -829,9 +902,7 @@ class RoomRuntime(
         if (value.participation == LocalPlaybackParticipation.OUTPUT_INHIBITED) {
             localPlaybackParticipation.tryPendingRejoin()
         }
-        value.error?.let { error ->
-            roomStore.updateStructure { it.copy(errorMessage = error) }
-        }
+        value.error?.let { error -> roomStore.updateStructure { it.copy(errorMessage = error) } }
         when (val action = playerEventInterpreter.observe(value, isCoordinator())) {
             PlayerEventInterpreter.Action.None -> Unit
             is PlayerEventInterpreter.Action.PlaybackEnded ->
@@ -853,9 +924,9 @@ class RoomRuntime(
         }
         hotspotStateJob = scope.launch {
             hotspot.state.collectLatest { value ->
-                // LocalOnlyHotspot reports success before the network interface is always visible.
-                // Give Android a brief moment to publish the address, then update and re-advertise
-                // an active room without making the user recreate it.
+                // LocalOnlyHotspot reports success before the network interface is always
+                // visible. Give Android a brief moment to publish the address, then update and
+                // re-advertise an active room without making the user recreate it.
                 if (value != null) delay(HOTSPOT_INTERFACE_SETTLE_MS)
                 val address = selectedLocalAddress()
                 roomEvents.submit(RoomEvent.HotspotChanged(value, address))
@@ -894,10 +965,18 @@ class RoomRuntime(
                 // wait for command execution. This keeps ingress responsive while the actor owns
                 // deterministic command ordering and the caller's completion remains terminal.
                 roomEvents.submit(
-                    RoomEvent.LocalTransportSubmitted(intent.command, CompletableDeferred())
+                    RoomEvent.LocalTransportSubmitted(
+                        intent.command,
+                        CompletableDeferred(),
+                        intent.sessionGeneration,
+                    )
                 )
                 roomEvents.submit(
-                    RoomEvent.AppCommandReceived(intent.command, completion = intent.completion)
+                    RoomEvent.AppCommandReceived(
+                        intent.command,
+                        completion = intent.completion,
+                        sessionGeneration = intent.sessionGeneration,
+                    )
                 )
             }
             is TransportIntentCoordinator.Intent.Remote ->
@@ -913,10 +992,18 @@ class RoomRuntime(
         when (intent) {
             is TransportIntentCoordinator.Intent.Local -> {
                 roomEvents.submit(
-                    RoomEvent.LocalTransportSubmitted(intent.command, CompletableDeferred())
+                    RoomEvent.LocalTransportSubmitted(
+                        intent.command,
+                        CompletableDeferred(),
+                        intent.sessionGeneration,
+                    )
                 )
                 roomEvents.submit(
-                    RoomEvent.LocalTransportSuperseded(intent.command, intent.completion)
+                    RoomEvent.LocalTransportSuperseded(
+                        intent.command,
+                        intent.completion,
+                        intent.sessionGeneration,
+                    )
                 )
             }
             is TransportIntentCoordinator.Intent.Remote ->
@@ -933,7 +1020,7 @@ class RoomRuntime(
         if (closed.get()) return CompletableDeferred<Unit>().also { it.complete(Unit) }
         if (command is AppCommand.Transport) {
             val completion = CompletableDeferred<Unit>()
-            if (!transportIntents.submit(command, completion))
+            if (!transportIntents.submit(command, completion, sessionJobs.generation))
                 completion.completeExceptionally(
                     IllegalStateException("Too many playback commands")
                 )
@@ -957,6 +1044,7 @@ class RoomRuntime(
                 command = command,
                 queuePreparationTicket = queuePreparationTicket,
                 completion = completion,
+                sessionGeneration = sessionJobs.generation,
             )
         )
         return completion
@@ -1024,13 +1112,17 @@ class RoomRuntime(
                         )
                         localPlaybackParticipation.tryPendingRejoin()
                     }
-                    PlaybackIntentReconciliationPolicy.PlayRequestAction.MUTATE_CANONICAL_ROOM ->
+                    PlaybackIntentReconciliationPolicy.PlayRequestAction.MUTATE_CANONICAL_ROOM -> {
+                        if (local.participation == LocalPlaybackParticipation.OUTPUT_INHIBITED) {
+                            localPlaybackParticipation.requestManualRejoin(command.commandId)
+                        }
                         submitUserCommand(
                             UserCommand.Play(
                                 commandId = command.commandId,
                                 requestedBy = identity.peerId,
                             )
                         )
+                    }
                 }
             }
 
@@ -1148,6 +1240,18 @@ class RoomRuntime(
     private suspend fun loadIdentity() {
         identity = ports.identity.ensureIdentity()
         roomStore.updateStructure { it.copy(localIdentity = identity) }
+        publishAdmissionState()
+    }
+
+    private fun publishAdmissionState() {
+        admissionState =
+            AdmissionState(
+                snapshot = engine?.snapshot(),
+                coordinator = isCoordinator(),
+                identity = if (::identity.isInitialized) identity else null,
+                roomPin = roomPin,
+                roomSecret = roomSecret,
+            )
     }
 
     private suspend fun ensureInitialized() {
@@ -1178,10 +1282,14 @@ class RoomRuntime(
                                 }
                             }
                         },
-                        onCompleted = { descriptor, file ->
+                        onCompleted = { descriptor, source ->
                             if (sessionJobs.isCurrent(managerGeneration)) {
                                 roomEvents.submit(
-                                    RoomEvent.TransferCompleted(managerGeneration, descriptor, file)
+                                    RoomEvent.TransferCompleted(
+                                        managerGeneration,
+                                        descriptor,
+                                        source,
+                                    )
                                 )
                             }
                         },
@@ -1259,11 +1367,7 @@ class RoomRuntime(
         ensureServerAndTransfers()
         diagnostics.begin(room.roomId, role = "participant")
         pendingJoin =
-            PendingJoin(
-                room = room,
-                credential = credential,
-                generation = sessionJobs.generation,
-            )
+            PendingJoin(room = room, credential = credential, generation = sessionJobs.generation)
         roomStore.updateStructure {
             it.copy(
                 lifecycle = RoomLifecycleState.CONNECTING,
@@ -1361,6 +1465,7 @@ class RoomRuntime(
                 issue = null,
             )
         }
+        publishAdmissionState()
         refreshPowerLocks()
         joinTimeoutJob?.cancel()
         joinTimeoutJob = launchSessionJob {
@@ -1436,6 +1541,7 @@ class RoomRuntime(
                 issue = null,
             )
         }
+        publishAdmissionState()
         ensureServerAndTransfers()
         diagnostics.warn(
             "room.identity.regenerated",
@@ -1605,7 +1711,8 @@ class RoomRuntime(
                         withContext(ports.ioDispatcher) {
                             ports.tracks.getMany(requestedTrackIds).filter { descriptor ->
                                 suspendResult {
-                                        ports.tracks.requireReadableFile(descriptor.trackId) != null
+                                        ports.tracks.requirePlaybackSource(descriptor.trackId) !=
+                                            null
                                     }
                                     .onFailure { error ->
                                         diagnostics.warn(
@@ -2143,10 +2250,7 @@ class RoomRuntime(
         if (command is UserCommand.PlayQueueItem) {
             val existingCommandId =
                 transportCommands
-                    .activeForQueueItem(
-                        command.queueItemId,
-                        excludingCommandId = command.commandId,
-                    )
+                    .activeForQueueItem(command.queueItemId, excludingCommandId = command.commandId)
                     ?.first
             if (existingCommandId != null) {
                 publishTransportStatus(
@@ -2350,13 +2454,16 @@ class RoomRuntime(
         if (effectiveCommand.supersedesPendingSuccessor()) {
             cancelPendingSuccessor("Replaced by a newer playback action")
         }
+        var readinessInputsChanged = false
         decision.mutations.forEach { mutation ->
             updateSnapshot(mutation.snapshot)
-            revalidateTerminalNaturalPause(mutation.snapshot)
+            applyCanonicalRuntimeBookkeeping(mutation.body, mutation.snapshot)
             broadcastCanonical(mutation.sequence, mutation.body)
             prepareCanonicalPlayback(mutation.body, mutation.snapshot)
             playbackEffects.submit(mutation.body, mutation.snapshot, exactContext(mutation.body))
+            if (mutation.body.changesPlaybackReadinessInputs()) readinessInputsChanged = true
         }
+        if (readinessInputsChanged) reevaluateAllPreparation()
     }
 
     private fun UserCommand.supersedesPendingSuccessor(): Boolean =
@@ -2382,6 +2489,8 @@ class RoomRuntime(
     private suspend fun applyReconcilePlayerEffects(
         reconciliation: PlaybackEffectQueue.PlaybackReconciliation
     ) {
+        val currentRoomId = engine?.snapshot()?.roomId ?: return
+        if (currentRoomId != reconciliation.snapshot.roomId) return
         diagnostics.debug(
             "playback.reconcile.requested",
             "canonical.sequence" to reconciliation.snapshot.sequence,
@@ -2501,6 +2610,7 @@ class RoomRuntime(
                     else -> true
                 },
             coordinator = isCoordinator(),
+            sessionGeneration = sessionJobs.generation,
         )
 
     private fun logWaitingForMedia(queueItemId: QueueItemId, commandId: String?) {
@@ -2517,6 +2627,7 @@ class RoomRuntime(
         snapshot: RoomSnapshot,
         context: PlaybackEffectQueue.ExactContext,
     ) {
+        if (context.sessionGeneration != sessionJobs.generation) return
         when (body) {
             ProtocolBody.QueueCleared -> Unit
 
@@ -2735,10 +2846,16 @@ class RoomRuntime(
             is ProtocolBody.PlaybackStateSync ->
                 if (peerId == coordinatorPeerId) canonicalPlayback.applyRemoteSync(body)
             is ProtocolBody.PlaybackStatusReport -> onPlaybackStatusReport(peerId, body)
-            is ProtocolBody.TrackHave -> if (isCoordinator()) onTrackHave(peerId, body.trackId)
-            is ProtocolBody.TrackReady -> if (isCoordinator()) onTrackHave(peerId, body.trackId)
+            is ProtocolBody.TrackHave ->
+                if (isCoordinator() && current.hasTrack(body.trackId)) {
+                    onTrackHave(peerId, body.trackId)
+                }
+            is ProtocolBody.TrackReady ->
+                if (isCoordinator() && current.hasTrack(body.trackId)) {
+                    onTrackHave(peerId, body.trackId)
+                }
             is ProtocolBody.TrackNeed ->
-                if (isCoordinator()) {
+                if (isCoordinator() && current.hasTrack(body.trackId)) {
                     onTrackNeed(
                         peerId = peerId,
                         trackId = body.trackId,
@@ -2765,6 +2882,9 @@ class RoomRuntime(
             is ProtocolBody.TransferCancelled -> onTransferCancelled(peerId, body)
         }
     }
+
+    private fun RoomSnapshot?.hasTrack(trackId: TrackId): Boolean =
+        this?.queue?.any { it.track.trackId == trackId } == true
 
     /**
      * Applies replay, term and sequence admission. Duplicates, gaps and rejections are fully
@@ -2968,7 +3088,18 @@ class RoomRuntime(
 
     private suspend fun onSnapshotRequest(peerId: PeerId) {
         if (!isCoordinator()) return
-        send(peerId, ProtocolBody.Snapshot(engine?.snapshot() ?: return))
+        val snapshot = engine?.snapshot() ?: return
+        send(peerId, ProtocolBody.Snapshot(snapshot))
+        send(
+            peerId,
+            ProtocolBody.PlaybackReadinessChanged(
+                queueRevision = snapshot.queueRevision,
+                preparedQueueItemIds = preparedQueueItemIds,
+            ),
+        )
+        explicitPreparationQueueItemIds.forEach { queueItemId ->
+            send(peerId, ProtocolBody.QueueItemPreparationRequested(queueItemId))
+        }
     }
 
     private fun onPeerDirectory(peerId: PeerId, body: ProtocolBody.PeerDirectory) {
@@ -3008,10 +3139,7 @@ class RoomRuntime(
     private suspend fun onClockPing(peerId: PeerId, body: ProtocolBody.ClockPing) {
         if (!isCoordinator()) return
         val receive = clock.nowNs()
-        send(
-            peerId,
-            ProtocolBody.ClockPong(body.pingId, body.guestSendNs, receive, clock.nowNs()),
-        )
+        send(peerId, ProtocolBody.ClockPong(body.pingId, body.guestSendNs, receive, clock.nowNs()))
     }
 
     private suspend fun onClockPong(peerId: PeerId, body: ProtocolBody.ClockPong) {
@@ -3106,7 +3234,13 @@ class RoomRuntime(
         if (!isCoordinator()) return
         val snapshot = engine?.snapshot() ?: return
         send(peerId, ProtocolBody.Snapshot(snapshot))
-        onTracksHaveInActor(peerId, body.cachedTrackIds.take(MAX_REJOIN_CACHE_IDS))
+        val cachedTrackIds =
+            body.cachedTrackIds
+                .asSequence()
+                .filter { snapshot.hasTrack(it) }
+                .take(MAX_REJOIN_CACHE_IDS)
+                .toList()
+        onTracksHaveInActor(peerId, cachedTrackIds)
         val latest = engine?.snapshot() ?: return
         send(
             peerId,
@@ -3165,23 +3299,12 @@ class RoomRuntime(
         if (!announcedTrackIds.add(trackId)) return
         val generation = sessionJobs.generation
         launchSessionJob {
-            val file =
-                withContext(ports.ioDispatcher) {
-                    suspendResult { ports.tracks.requireReadableFile(trackId) }
-                        .onFailure { error ->
-                            diagnostics.warn(
-                                "storage.track.read_failed",
-                                error,
-                                "track.id" to trackId.value.take(12),
-                            )
-                        }
-                        .getOrNull()
-                }
+            val source = playbackDirector.resolveSource(trackId)
             roomEvents.submit(
                 RoomEvent.LocalTrackAvailabilityProbed(
                     generation = generation,
                     trackId = trackId,
-                    file = file,
+                    source = source,
                 )
             )
         }
@@ -3191,41 +3314,48 @@ class RoomRuntime(
         event: RoomEvent.LocalTrackAvailabilityProbed
     ) {
         if (!sessionJobs.isCurrent(event.generation) || engine == null) return
-        val available = event.file != null
-        val newlyAvailable = available && !localMedia.isAvailable(event.trackId)
-        if (event.file != null) localMedia.markAvailable(event.trackId, event.file)
-        else localMedia.markUnavailable(event.trackId)
+        val available = event.source != null
+        val newlyAvailable = available && !playbackDirector.isAvailable(event.trackId)
+        if (event.source != null) playbackDirector.markAvailable(event.trackId, event.source)
+        else playbackDirector.markUnavailable(event.trackId)
+        applyLocalAvailability(event.trackId, available, newlyAvailable)
+    }
+
+    private suspend fun applyLocalAvailability(
+        trackId: TrackId,
+        available: Boolean,
+        newlyAvailable: Boolean,
+    ) {
         val snapshot = engine?.snapshot()
         if (snapshot != null) publishMediaReadiness(snapshot)
+        val demand = desiredTransferDemands[trackId]
         if (isCoordinator()) {
             if (available) {
-                onTrackHave(identity.peerId, event.trackId)
-            } else {
-                val demand = desiredTransferDemands[event.trackId]
+                onTrackHave(identity.peerId, trackId)
+            } else if (demand != null) {
                 onTrackNeed(
                     peerId = identity.peerId,
-                    trackId = event.trackId,
-                    priority = demand?.priority ?: TransferPriority.BACKGROUND,
-                    neededByCoordinatorNs = demand?.neededByCoordinatorNs,
+                    trackId = trackId,
+                    priority = demand.priority,
+                    neededByCoordinatorNs = demand.neededByCoordinatorNs,
                 )
             }
         } else {
-            val demand = desiredTransferDemands[event.trackId]
-            sendToCoordinator(
-                if (available) {
-                    ProtocolBody.TrackHave(event.trackId)
-                } else {
-                    ProtocolBody.TrackNeed(
-                        trackId = event.trackId,
-                        priority = demand?.priority ?: TransferPriority.BACKGROUND,
-                        neededByCoordinatorNs = demand?.neededByCoordinatorNs,
+            when {
+                available -> sendToCoordinator(ProtocolBody.TrackHave(trackId))
+                demand != null ->
+                    sendToCoordinator(
+                        ProtocolBody.TrackNeed(
+                            trackId = trackId,
+                            priority = demand.priority,
+                            neededByCoordinatorNs = demand.neededByCoordinatorNs,
+                        )
                     )
-                }
-            )
+            }
         }
         if (newlyAvailable && snapshot != null) requestTimelineRefresh(snapshot)
         if (available && snapshot != null) {
-            requestLocalPlaybackRecoveryIfCurrent(event.trackId, snapshot)
+            requestLocalPlaybackRecoveryIfCurrent(trackId, snapshot)
         }
     }
 
@@ -3330,8 +3460,11 @@ class RoomRuntime(
         if (!isCoordinator()) return
         val snapshot = engine?.snapshot() ?: return
         while (true) {
+            val nowNs = clock.nowNs()
             val candidate =
                 transferCoordinator.pendingDemands(destination).firstNotNullOfOrNull { demand ->
+                    val retryAt = transferRetryDeadlines[demand.trackId to destination]
+                    if (retryAt != null && retryAt > nowNs) return@firstNotNullOfOrNull null
                     val descriptor =
                         snapshot.queue.firstOrNull { it.track.trackId == demand.trackId }?.track
                             ?: return@firstNotNullOfOrNull null
@@ -3525,7 +3658,11 @@ class RoomRuntime(
                         if (failure.code == TransferFailureCode.SOURCE_UNAVAILABLE) {
                             availability[failure.trackId]?.remove(sourcePeerId)
                         }
-                        nowCoordinatorNs.takeIf { failure.retryable }
+                        if (failure.retryable) {
+                            nowCoordinatorNs + BASE_TRANSFER_RETRY_DELAY_MS * 1_000_000L
+                        } else {
+                            null
+                        }
                     }
 
                     TransferFailureBlame.DESTINATION,
@@ -3792,9 +3929,9 @@ class RoomRuntime(
             clockSync.estimate(clock.nowNs())
         )
 
-    private suspend fun onLocalTrackReady(descriptor: TrackDescriptor, file: File) {
+    private suspend fun onLocalTrackReady(descriptor: TrackDescriptor, source: PlaybackSource) {
         announcedTrackIds.add(descriptor.trackId)
-        localMedia.markAvailable(descriptor.trackId, file)
+        playbackDirector.markAvailable(descriptor.trackId, source)
         clearTransferBlockedIssue(identity.peerId, descriptor.trackId)
         val snapshot = engine?.snapshot() ?: return
         publishMediaReadiness(snapshot)
@@ -3844,66 +3981,26 @@ class RoomRuntime(
         )
     }
 
-    private fun playerWindowQueue(snapshot: RoomSnapshot): List<QueueItem> =
-        PlaybackQueuePolicy.playerWindow(
-            snapshot = snapshot,
-            historyCount = PLAYER_HISTORY_ITEMS,
-            upcomingCount =
-                maxOf(TrackPrefetchPolicy.DEFAULT_UPCOMING_COUNT + 2, PLAYER_UPCOMING_ITEMS),
-        )
-
     private suspend fun refreshPlayerQueue(
         snapshot: RoomSnapshot,
         preferredCurrentQueueItemId: QueueItemId? = null,
         preferredPositionMs: Long? = null,
         allowDeferredRetry: Boolean = true,
     ) {
-        val windowQueue = playerWindowQueue(snapshot)
-        val readable =
-            windowQueue.map { it.track.trackId }.distinct().associateWith(localMedia::file)
-        val allowedByRoom =
-            PlaybackQueuePolicy.playableItems(
-                snapshot = snapshot.copy(queue = windowQueue),
-                readableTrackIds = readable.filterValues { it != null }.keys,
+        val result =
+            playbackDirector.refreshPlayerQueue(
+                snapshot = snapshot,
                 preparedQueueItemIds = preparedQueueItemIds,
+                preferredCurrentQueueItemId = preferredCurrentQueueItemId,
+                preferredPositionMs = preferredPositionMs,
             )
-        val playable = allowedByRoom.mapNotNull { item ->
-            readable[item.track.trackId]?.let { audioFile ->
-                LocalPlayableItem(
-                    queueItemId = item.queueItemId,
-                    track = item.track,
-                    file = audioFile,
-                )
-            }
+        result.newlyUnavailableTrackIds.forEach { trackId ->
+            applyLocalAvailability(trackId, available = false, newlyAvailable = false)
         }
-        val localBeforeApply = player.state.value
-        // Canonical playback changes are published before their synchronized execution time. A
-        // preparation or availability refresh during that window may preload the target, but it
-        // must not select it early. Protect the currently audible item until the scheduled
-        // transport operation settles, then the timestamp-bound refresh selects canonical state.
-        val protectedCurrentQueueItemId =
-            preferredCurrentQueueItemId
-                ?: localBeforeApply.queueItemId.takeIf { playerExecutor.hasPendingTransport }
-        val protectedPositionMs =
-            preferredPositionMs
-                ?: localBeforeApply.positionMs.takeIf { playerExecutor.hasPendingTransport }
-        val current =
-            protectedCurrentQueueItemId?.takeIf { id -> playable.any { it.queueItemId == id } }
-                ?: snapshot.playback.queueItemId?.takeIf { id ->
-                    playable.any { it.queueItemId == id }
-                }
-                ?: playable.firstOrNull()?.queueItemId
-        val currentPosition =
-            when {
-                current == protectedCurrentQueueItemId && protectedPositionMs != null ->
-                    protectedPositionMs
-                player.state.value.queueItemId == current -> player.state.value.positionMs
-                else -> projectedCanonicalPosition(snapshot)
-            }
-        val applied = playerExecutor.maintenanceIfTransportIdle {
-            setQueue(playable, current, currentPosition)
+        result.newlyAvailableTrackIds.forEach { trackId ->
+            applyLocalAvailability(trackId, available = true, newlyAvailable = true)
         }
-        if (!applied && allowDeferredRetry) schedulePlayerMaintenanceRetry()
+        if (!result.applied && allowDeferredRetry) schedulePlayerMaintenanceRetry()
     }
 
     private fun schedulePlayerMaintenanceRetry() {
@@ -4060,7 +4157,7 @@ class RoomRuntime(
     private fun publishMediaReadiness(snapshot: RoomSnapshot) {
         val validIds = snapshot.queue.mapTo(hashSetOf()) { it.queueItemId }
         explicitPreparationQueueItemIds = explicitPreparationQueueItemIds.intersect(validIds)
-        val locallyAvailable = localMedia.availableTrackIds()
+        val locallyAvailable = playbackDirector.availableTrackIds()
         val readiness =
             RoomMediaReadinessPolicy.derive(
                 snapshot = snapshot,
@@ -4078,7 +4175,7 @@ class RoomRuntime(
         val trackId =
             snapshot.queue.firstOrNull { it.queueItemId == queueItemId }?.track?.trackId
                 ?: return false
-        return localMedia.isAvailable(trackId)
+        return playbackDirector.isAvailable(trackId)
     }
 
     private suspend fun isCanonicalCurrentLocallyExecutable(): Boolean {
@@ -4141,8 +4238,8 @@ class RoomRuntime(
         desiredTransferDemands = nextDemandMap
         demands.forEach { demand ->
             when {
-                localMedia.isAvailable(demand.trackId) -> Unit
-                localMedia.isProbed(demand.trackId) -> {
+                playbackDirector.isAvailable(demand.trackId) -> Unit
+                playbackDirector.isProbed(demand.trackId) -> {
                     if (isCoordinator()) {
                         onTrackNeed(
                             identity.peerId,
@@ -4163,8 +4260,8 @@ class RoomRuntime(
                 else -> scheduleLocalAvailabilityProbe(demand.trackId)
             }
         }
-        playerWindowQueue(snapshot).forEach { item ->
-            if (!localMedia.isProbed(item.track.trackId)) {
+        playbackDirector.playerWindowQueue(snapshot).forEach { item ->
+            if (!playbackDirector.isProbed(item.track.trackId)) {
                 scheduleLocalAvailabilityProbe(item.track.trackId)
             }
         }
@@ -4277,10 +4374,7 @@ class RoomRuntime(
         completePendingSuccessorIfReady()
     }
 
-    private suspend fun updatePlaybackReadiness(
-        snapshot: RoomSnapshot,
-        desired: Set<QueueItemId>,
-    ) {
+    private suspend fun updatePlaybackReadiness(snapshot: RoomSnapshot, desired: Set<QueueItemId>) {
         val valid = desired.intersect(snapshot.queue.mapTo(hashSetOf()) { it.queueItemId })
         if (
             valid == preparedQueueItemIds &&
@@ -4291,10 +4385,7 @@ class RoomRuntime(
         playbackReadinessQueueRevision = snapshot.queueRevision
         publishMediaReadiness(snapshot)
         requestTimelineRefresh(snapshot)
-        playbackEffects.reconcile(
-            snapshot,
-            PlaybackEffectQueue.Trigger.PREPARATION_CHANGED,
-        )
+        playbackEffects.reconcile(snapshot, PlaybackEffectQueue.Trigger.PREPARATION_CHANGED)
         if (isCoordinator()) {
             broadcast(
                 ProtocolBody.PlaybackReadinessChanged(
@@ -4318,10 +4409,7 @@ class RoomRuntime(
         playbackReadinessQueueRevision = body.queueRevision
         publishMediaReadiness(snapshot)
         requestTimelineRefresh(snapshot)
-        playbackEffects.reconcile(
-            snapshot,
-            PlaybackEffectQueue.Trigger.PREPARATION_CHANGED,
-        )
+        playbackEffects.reconcile(snapshot, PlaybackEffectQueue.Trigger.PREPARATION_CHANGED)
     }
 
     private fun ProtocolBody.changesPlaybackReadinessInputs(): Boolean =
@@ -4380,9 +4468,7 @@ class RoomRuntime(
             )
         }
         pendingSuccessor = next
-        roomStore.updateStructure {
-            it.copy(pendingSuccessorQueueItemId = next.targetQueueItemId)
-        }
+        roomStore.updateStructure { it.copy(pendingSuccessorQueueItemId = next.targetQueueItemId) }
         diagnostics.info(
             "playback.successor.pending",
             "queue.item_id" to next.targetQueueItemId.value.take(12),
@@ -4404,10 +4490,7 @@ class RoomRuntime(
                         pending.fromQueueItemId,
                     )
                 PendingSuccessorReason.USER_NEXT ->
-                    PlaybackQueuePolicy.immediateNextQueueItemId(
-                        snapshot,
-                        pending.fromQueueItemId,
-                    )
+                    PlaybackQueuePolicy.immediateNextQueueItemId(snapshot, pending.fromQueueItemId)
             }
         return expectedTarget == pending.targetQueueItemId
     }
@@ -4604,6 +4687,8 @@ class RoomRuntime(
                 return
             }
 
+            LocalPlaybackSyncController.TickResult.AwaitingTransport -> return
+
             is LocalPlaybackSyncController.TickResult.Evaluated -> {
                 roomStore.updatePlayback { state ->
                     state.copy(localDriftMs = result.decision.rawDriftMs)
@@ -4625,13 +4710,16 @@ class RoomRuntime(
                         decision = result.decision,
                     )
                 )
+                // This handler runs inside the serialized actor. Never suspend on the actor's own
+                // bounded event channel: these due markers are replaceable periodic work, so a
+                // full mailbox may drop one until the next cadence tick.
                 if (localPlaybackSync.shouldReportPlaybackStatus(result.sample.sampledAtLocalNs)) {
-                    roomEvents.submit(RoomEvent.LocalPlaybackStatusDue(generation))
+                    roomEvents.trySubmit(RoomEvent.LocalPlaybackStatusDue(generation))
                 }
                 if (
                     coordinator && localPlaybackSync.shouldBroadcastPlaybackReference(clock.nowNs())
                 ) {
-                    roomEvents.submit(RoomEvent.PlaybackReferenceBroadcastDue(generation))
+                    roomEvents.trySubmit(RoomEvent.PlaybackReferenceBroadcastDue(generation))
                 }
             }
         }
@@ -4652,7 +4740,7 @@ class RoomRuntime(
                 report,
                 playbackExecutable = isCanonicalCurrentLocallyExecutable(),
             )
-        } else {
+        } else if (coordinatorConnection != null) {
             sendToCoordinator(report)
         }
     }
@@ -4701,7 +4789,11 @@ class RoomRuntime(
         clockSyncJob = launchSessionJob {
             while (isActive) {
                 val coordinator = sessionEngine.snapshot().term.coordinatorPeerId == localPeerId
-                if (!coordinator && sessionJobs.isCurrent(generation)) {
+                if (
+                    !coordinator &&
+                        coordinatorConnection != null &&
+                        sessionJobs.isCurrent(generation)
+                ) {
                     reportLocalClockReadiness()
                     val ping = clockSync.createPing()
                     sendToCoordinator(ProtocolBody.ClockPing(ping.pingId, ping.localSendNs))
@@ -5146,6 +5238,7 @@ class RoomRuntime(
                 issue = null,
             )
         }
+        publishAdmissionState()
         refreshPowerLocks()
         val request =
             envelope(
@@ -5282,6 +5375,7 @@ class RoomRuntime(
         transportWatchdogJobs.values.forEach(Job::cancel)
         transportWatchdogJobs.clear()
         clearTransferRetries()
+        playbackEffects.resetForSession()
         playerExecutor.cancel()
         heartbeatJob = null
         clockSyncJob = null
@@ -5312,7 +5406,7 @@ class RoomRuntime(
         roomQueueLeases.clear()
         resetPreparationState()
         desiredTransferDemands = emptyMap()
-        localMedia.clear()
+        playbackDirector.clearMedia()
         admission.reset()
         recentCommandIds.clear()
         envelopeReplayProtector.reset()
@@ -5339,6 +5433,7 @@ class RoomRuntime(
         discovery.stopAdvertising()
         power.apply(PowerDemand.NONE)
         if (!keepDiscovery) stopDiscovery()
+        publishAdmissionState()
     }
 
     private fun isCoordinator(): Boolean =
@@ -5371,11 +5466,7 @@ class RoomRuntime(
         if (isCoordinator()) CoordinatorEngine else ParticipantEngine
 
     private fun ControlConnection.asSendTarget(): RoomSendTarget =
-        RoomSendTarget(
-            send = ::trySend,
-            sendAndAwaitWrite = ::sendAndAwaitWrite,
-            close = ::close,
-        )
+        RoomSendTarget(send = ::trySend, sendAndAwaitWrite = ::sendAndAwaitWrite, close = ::close)
 
     private suspend fun processCoordinatorLocalBody(body: ProtocolBody) {
         when (body) {
@@ -5547,21 +5638,17 @@ class RoomRuntime(
         }
         publishMediaReadiness(snapshot)
         refreshPowerLocks()
+        publishAdmissionState()
     }
 
     private fun refreshRoomQueueLeases(snapshot: RoomSnapshot) {
         val required = snapshot.queue.mapTo(linkedSetOf()) { it.track.trackId }
         roomQueueLeases.keys
             .filter { it !in required }
-            .forEach { trackId ->
-                roomQueueLeases.remove(trackId)?.close()
-            }
+            .forEach { trackId -> roomQueueLeases.remove(trackId)?.close() }
         required.filterNot(roomQueueLeases::containsKey).forEach { trackId ->
             roomQueueLeases[trackId] =
-                ports.fileStore.acquireLease(
-                    trackId,
-                    ManagedFileLeaseReason.ROOM_QUEUE,
-                )
+                ports.fileStore.acquireLease(trackId, ManagedFileLeaseReason.ROOM_QUEUE)
         }
     }
 
@@ -5702,6 +5789,18 @@ class RoomRuntime(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        roomEvents.close()
+        closeInternal()
+    }
+
+    /** Stops the actor and waits for it before tearing down state (ADR-007 shutdown ordering). */
+    suspend fun closeAndJoin(timeoutMs: Long = CLOSE_JOIN_TIMEOUT_MS) {
+        if (!closed.compareAndSet(false, true)) return
+        roomEvents.closeAndJoin(timeoutMs)
+        closeInternal()
+    }
+
+    private fun closeInternal() {
         // The service is allowed to stop after a failed precondition. Retain that terminal error
         // so the activity can explain what happened instead of silently returning to the lobby.
         val retainedFailure =
@@ -5712,7 +5811,6 @@ class RoomRuntime(
         // run a turn against a half-cleared session.
         transportIntents.close()
         playbackEffects.close()
-        roomEvents.close()
         syncDiagnostics.close()
         addressMonitorJob?.cancel()
         addressMonitorJob = null
@@ -5743,6 +5841,7 @@ class RoomRuntime(
         private const val IDENTITY_COLLISION_REASON = "Cannot join yourself"
         private const val MAX_ROOM_MEMBERS = 8
         private const val ROOM_EVENT_CAPACITY = 256
+        private const val CLOSE_JOIN_TIMEOUT_MS = 2_000L
         private const val SLOW_ROOM_EVENT_NS = 100_000_000L
         private const val SLOW_ROOM_EVENT_QUEUE_NS = 100_000_000L
         private const val SLOW_PLAYBACK_EFFECT_NS = 100_000_000L
@@ -5778,8 +5877,6 @@ class RoomRuntime(
         private const val TIMELINE_REFRESH_DEBOUNCE_MS = 60L
         private const val CURRENT_ITEM_POSITION_TOLERANCE_MS = 250L
         private const val RECENT_COMMAND_ID_LIMIT = 256
-        private const val PLAYER_HISTORY_ITEMS = 2
-        private const val PLAYER_UPCOMING_ITEMS = 12
         private const val FUTURE_COMMAND_TOLERANCE_NS = 5_000_000L
         private const val PEER_TIMEOUT_MS = 30_000L
         private const val INITIAL_JOIN_TIMEOUT_MS = 12_000L

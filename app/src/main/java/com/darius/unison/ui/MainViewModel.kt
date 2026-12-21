@@ -41,6 +41,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val message = MutableStateFlow<String?>(null)
     private val roomActions =
         RoomSessionActions(getApplication(), container, viewModelScope, message)
+    private val queueSelection = QueueSelectionCoordinator(roomActions, message)
     private val importCoordinator =
         LibraryImportCoordinator(
             application = getApplication(),
@@ -48,7 +49,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             scope = viewModelScope,
             activeOperationCount = activeOperationCount,
             message = message,
-            roomActions = roomActions,
+            queueSelection = queueSelection,
         )
     private val importProgress = importCoordinator.importProgress
     private val playlistActions =
@@ -59,9 +60,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeOperationCount = activeOperationCount,
             message = message,
             availableQueueSlots = roomActions::availableQueueSlots,
-            addTracksToRoom = { trackIds, insertAfterCurrent ->
-                roomActions.addTracksToRoom(trackIds, insertAfterCurrent)
-            },
+            queueSelection = queueSelection,
         )
     private val pendingM3uResolution = importCoordinator.pendingM3uResolution
     private val selectedPlaylist = playlistActions.selectedPlaylist
@@ -79,12 +78,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         combine(
             container.roomStore.structure,
             container.roomStore.playback
-                .map { playback ->
-                    playback.copy(
-                        localPositionMs = null,
-                        localDriftMs = null,
-                    )
-                }
+                .map { playback -> playback.copy(localPositionMs = null, localDriftMs = null) }
                 .distinctUntilChanged(),
             container.roomStore.transfers,
         ) { structure, playback, transfers ->
@@ -109,27 +103,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val operation = combine(busy, importProgress, ::OperationState)
+    private val transientBase =
+        combine(operation, message, pendingM3uResolution, selectedPlaylist, pendingMusicImport) {
+            operationState,
+            notice,
+            pending,
+            playlist,
+            musicImport ->
+            TransientUiState(operationState, notice, pending, playlist, musicImport)
+        }
     private val transient =
-        combine(
-            operation,
-            message,
-            pendingM3uResolution,
-            selectedPlaylist,
-            pendingMusicImport,
-        ) { operationState, notice, pending, playlist, musicImport ->
-            TransientUiState(
-                operationState,
-                notice,
-                pending,
-                playlist,
-                musicImport,
-            )
+        combine(transientBase, queueSelection.pendingSelection) { base, selection ->
+            base.copy(pendingQueueSelection = selection)
         }
     private val preferences =
-        combine(
-            container.settings.onboardingComplete,
-            container.settings.retentionPolicy,
-        ) { onboarded, retention ->
+        combine(container.settings.onboardingComplete, container.settings.retentionPolicy) {
+            onboarded,
+            retention ->
             onboarded to retention
         }
     private val debouncedLibraryQuery = libraryQuery.debounce(180).distinctUntilChanged()
@@ -152,7 +142,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val visibleTrackCount =
         debouncedLibraryQuery.flatMapLatest(container.trackRepository::observeLibraryCount)
     private val totalTrackCount = container.trackRepository.observeLibraryCount("")
-    private val library =
+    private val unavailableLinkedTrackIds = MutableStateFlow<Set<TrackId>>(emptySet())
+    private val libraryBase =
         combine(
             totalTrackCount,
             visibleTrackCount,
@@ -162,6 +153,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) { totalCount, visibleCount, temporaryTrackIds, storageSummary, controls ->
             LibraryUiData(totalCount, visibleCount, temporaryTrackIds, storageSummary, controls)
         }
+    private val library =
+        combine(libraryBase, container.trackRepository.linkedTrackIds, unavailableLinkedTrackIds) {
+            data,
+            linkedIds,
+            unavailableIds ->
+            data.copy(linkedTrackIds = linkedIds, unavailableLinkedTrackIds = unavailableIds)
+        }
+
+    init {
+        viewModelScope.launch {
+            container.trackRepository.linkedTrackIds.collect { refreshLinkedSourceStatus() }
+        }
+    }
 
     val state: StateFlow<MainUiState> =
         combine(
@@ -178,6 +182,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     libraryQuery = libraryState.controls.query,
                     librarySort = libraryState.controls.sort,
                     temporaryTrackIds = libraryState.temporaryTrackIds,
+                    linkedTrackIds = libraryState.linkedTrackIds,
+                    unavailableLinkedTrackIds = libraryState.unavailableLinkedTrackIds,
                     storageSummary = libraryState.storageSummary,
                     playlists = playlists,
                     settingsLoaded = true,
@@ -189,6 +195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pendingM3uResolution = transientState.pendingM3uResolution,
                     selectedPlaylist = transientState.selectedPlaylist,
                     pendingMusicImport = transientState.pendingMusicImport,
+                    pendingQueueSelection = transientState.pendingQueueSelection,
                 )
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
@@ -226,6 +233,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelImport() = importCoordinator.cancel()
 
     fun importM3u(uri: Uri, toRoom: Boolean) = importCoordinator.importM3u(uri, toRoom)
+
+    fun importFolder(uri: Uri, toRoom: Boolean) = importCoordinator.importFolder(uri, toRoom)
 
     fun resolvePendingM3u(treeUri: Uri) = importCoordinator.resolvePendingM3u(treeUri)
 
@@ -383,6 +392,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             insertAfterCurrent,
         )
 
+    fun confirmQueueSelection(mode: QueueSelectionMode, count: Int?) =
+        queueSelection.confirm(mode, count)
+
+    fun dismissQueueSelection() = queueSelection.dismiss()
+
+    fun refreshLinkedSourceStatus() {
+        viewModelScope.launch {
+            unavailableLinkedTrackIds.value =
+                userResult { container.trackRepository.validateLinkedSources() }
+                    .getOrDefault(unavailableLinkedTrackIds.value)
+        }
+    }
+
+    fun repickLinkedSource(trackId: TrackId, uri: Uri) {
+        viewModelScope.launch {
+            withBusyOperation {
+                    userResult { container.trackRepository.repickLinkedSource(trackId, uri) }
+                }
+                .onSuccess {
+                    message.value = "Song located again"
+                    refreshLinkedSourceStatus()
+                }
+                .onFailure { error ->
+                    message.value =
+                        error.message?.takeIf(String::isNotBlank) ?: "Could not use that file"
+                }
+        }
+    }
+
+    fun copyLinkedToManaged(trackId: TrackId) {
+        viewModelScope.launch {
+            withBusyOperation {
+                    userResult { container.trackRepository.copyLinkedToManaged(trackId) }
+                }
+                .onSuccess {
+                    message.value = "Copied into Unison"
+                    refreshLinkedSourceStatus()
+                }
+                .onFailure { error ->
+                    message.value =
+                        error.message?.takeIf(String::isNotBlank) ?: "Could not copy this song"
+                }
+        }
+    }
+
+    fun removeLinkedTrack(trackId: TrackId) {
+        viewModelScope.launch {
+            withBusyOperation { userResult { container.trackRepository.removeTrack(trackId) } }
+                .onSuccess {
+                    message.value = "Removed from library"
+                    refreshLinkedSourceStatus()
+                }
+                .onFailure { message.value = "Could not remove this song" }
+        }
+    }
+
     fun exportPlaylist(playlistId: String, destination: Uri) =
         playlistActions.export(playlistId, destination)
 
@@ -410,10 +475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reportPermissionResult(scope: String, granted: Boolean) {
         val attributes =
-            mapOf(
-                "permission.scope" to scope.take(48),
-                "permission.granted" to granted,
-            )
+            mapOf("permission.scope" to scope.take(48), "permission.granted" to granted)
         if (granted) {
             container.diagnostics.debug(
                 "MainViewModel",

@@ -15,7 +15,9 @@ analytics service, advertising SDK, or Internet connection.
 
 - Synchronized playback across nearby Android devices
 - Nearby room discovery and four-digit room codes
-- Local library, playlist, share-sheet, and file-picker imports
+- Local library, playlist, share-sheet, file-picker, and recursive folder imports
+- Linked local music with validation, same-file re-pick/remove, and managed-copy option
+- All / First N / Random N selection for folder and oversized queue additions
 - Direct transfer of missing tracks between devices
 - SHA-256 verification before transferred audio becomes playable
 - Shared room queue and playback controls
@@ -91,6 +93,7 @@ At a high level:
 - `TransferCoordinator` manages transfer demand and routing.
 - `TransferManager` performs authenticated, resumable transfers and verified commits.
 - `RoomMediaReadinessPolicy` derives runtime media readiness.
+- `PlaybackDirector` resolves and validates linked or managed sources for playback.
 - `PlayerExecutor` owns Media3 playback mutations.
 - Clock synchronization and playback correction remain device-local and bounded.
 - Structured diagnostics remain local to the device.

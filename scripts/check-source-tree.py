@@ -98,8 +98,8 @@ def check_versions() -> str:
     versions = text("gradle/libs.versions.toml")
     version_name = version_value(versions, "appVersionName")
     version_code = version_value(versions, "appVersionCode")
-    require(re.fullmatch(r"1\.2\.[0-9]+(-(beta|rc)\.[1-9][0-9]*)?", version_name) is not None,
-            f"Unexpected 1.2 release-line version: {version_name}")
+    require(re.fullmatch(r"1\.3\.[0-9]+(-(beta|rc)\.[1-9][0-9]*)?", version_name) is not None,
+            f"Unexpected 1.3 release-line version: {version_name}")
     require(version_code.isdigit(), f"versionCode is not numeric: {version_code}")
     require(version_value(versions, "compileSdk") == "36", "compileSdk changed unexpectedly")
     require(version_value(versions, "minSdk") == "30", "minSdk changed unexpectedly")

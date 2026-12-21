@@ -7,6 +7,7 @@ import com.darius.unison.model.TrackId
 import com.darius.unison.protocol.TransferFailureBlame
 import com.darius.unison.protocol.TransferFailureCode
 import com.darius.unison.protocol.TransferFailureStage
+import com.darius.unison.room.port.PlaybackSource
 import com.darius.unison.transfer.TransferFailure
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -46,7 +47,7 @@ class RoomEventProvenanceTest {
             RoomEvent.TransferCompleted(
                 generation = 9L,
                 descriptor = descriptor,
-                file = java.io.File("track.audio"),
+                source = PlaybackSource("file:///track.audio", 42L),
             )
 
         assertEquals(9L, event.generation)

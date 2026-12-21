@@ -268,9 +268,11 @@ class DiagnosticLog(
         }
     }
 
-    suspend fun readRaw(): String =
-        withContext(ioDispatcher) {
-            flushPending()
+    suspend fun readRaw(): String {
+        // Flush from the caller's dispatcher. Calling flushPending() from inside ioDispatcher
+        // would enqueue a flush on the same single writer thread that is blocked waiting for it.
+        flushPending()
+        return withContext(ioDispatcher) {
             synchronized(lock) {
                 buildString {
                     rotatedFilesOldestFirst().forEach { rotated ->
@@ -280,6 +282,7 @@ class DiagnosticLog(
                 }
             }
         }
+    }
 
     private fun monotonicNowNs(): Long = clock.nowNs()
 

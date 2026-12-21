@@ -6,6 +6,7 @@ import com.darius.unison.protocol.Envelope
 import com.darius.unison.util.DiagnosticCategory
 import com.darius.unison.util.DiagnosticLog
 import com.darius.unison.util.MonotonicClock
+import java.io.EOFException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -92,7 +93,13 @@ class ControlConnection(
         scope.launch(dispatcher) {
             try {
                 while (isActive) {
-                    val envelope = channel.receive() ?: break
+                    val envelope = channel.receive()
+                    if (envelope == null) {
+                        // A clean EOF or truncated frame is a closed connection, not an idle
+                        // reader. Close and notify so peers are removed and reconnect starts.
+                        close(EOFException("Control stream ended"))
+                        break
+                    }
                     val dispatchStartedNs = clock.nowNs()
                     try {
                         onEnvelope(this@ControlConnection, envelope)

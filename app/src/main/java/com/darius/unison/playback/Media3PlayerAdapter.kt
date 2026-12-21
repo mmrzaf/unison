@@ -4,11 +4,11 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -577,7 +577,7 @@ class Media3PlayerAdapter(
         val builder =
             MediaItem.Builder()
                 .setMediaId(item.queueItemId.value)
-                .setUri(Uri.fromFile(item.file))
+                .setUri(item.uri.toUri())
                 .setMediaMetadata(
                     androidx.media3.common.MediaMetadata.Builder()
                         .setTitle(item.track.displayTitle)
