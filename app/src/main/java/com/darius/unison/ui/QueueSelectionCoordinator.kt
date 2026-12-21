@@ -38,7 +38,14 @@ internal class QueueSelectionCoordinator(
             return
         }
         val availableSlots = roomActions.availableQueueSlots() ?: return
-        if (!alwaysOfferChoice && unique.size <= availableSlots) {
+        val queued = roomActions.queuedTrackIds()
+        val candidates = unique.filterNot { it in queued }
+        if (candidates.isEmpty()) {
+            message.value = "Those songs are already in the queue"
+            return
+        }
+        if (!alwaysOfferChoice && candidates.size <= availableSlots) {
+            // Let the queue writer report any skipped duplicate ids from the original request.
             roomActions.addTracksToRoom(unique, insertAfterCurrent)
             return
         }
@@ -46,7 +53,7 @@ internal class QueueSelectionCoordinator(
             Pending(
                 id = nextId++,
                 title = title,
-                trackIds = unique,
+                trackIds = candidates,
                 availableSlots = availableSlots,
                 insertAfterCurrent = insertAfterCurrent,
             )

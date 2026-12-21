@@ -104,19 +104,22 @@ internal class RoomSessionActions(
         return availableSlots
     }
 
+    /** Track ids already present in the current room queue. */
+    fun queuedTrackIds(): Set<TrackId> =
+        container.roomStore.structure.value.snapshot
+            ?.queue
+            ?.mapTo(hashSetOf()) { it.track.trackId }
+            .orEmpty()
+
     fun addTracksToRoom(trackIds: List<TrackId>, insertAfterCurrent: Boolean = false) {
         if (trackIds.isEmpty()) {
             message.value = "Select at least one song"
             return
         }
         val availableSlots = availableQueueSlots() ?: return
-        val queuedTrackIds =
-            container.roomStore.structure.value.snapshot
-                ?.queue
-                ?.mapTo(hashSetOf()) { it.track.trackId }
-                .orEmpty()
+        val queued = queuedTrackIds()
         val unique = trackIds.distinct()
-        val fresh = unique.filterNot { it in queuedTrackIds }
+        val fresh = unique.filterNot { it in queued }
         val skipped = unique.size - fresh.size
         if (fresh.isEmpty()) {
             message.value = "Those songs are already in the queue"
