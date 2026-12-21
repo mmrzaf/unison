@@ -925,10 +925,8 @@ class RoomRuntime(
         hotspotStateJob = scope.launch {
             hotspot.state.collectLatest { value ->
                 // LocalOnlyHotspot reports success before the network interface is always
-                // visible.
-                // Give Android a brief moment to publish the address, then update and
-                // re-advertise
-                // an active room without making the user recreate it.
+                // visible. Give Android a brief moment to publish the address, then update and
+                // re-advertise an active room without making the user recreate it.
                 if (value != null) delay(HOTSPOT_INTERFACE_SETTLE_MS)
                 val address = selectedLocalAddress()
                 roomEvents.submit(RoomEvent.HotspotChanged(value, address))
