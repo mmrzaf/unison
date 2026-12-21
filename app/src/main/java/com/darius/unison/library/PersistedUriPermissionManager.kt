@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -45,7 +46,7 @@ class PersistedUriPermissionManager(
                         return@withLock false
                     }
                     true
-                } catch (error: Throwable) {
+                } catch (error: Exception) {
                     ledger.release(grantKey)
                     throw error
                 }
@@ -71,7 +72,7 @@ class PersistedUriPermissionManager(
 
     /** Removes the persisted grant when no operation or durable reference still uses it. */
     suspend fun releaseIfUnused(grantKey: String, stillReferenced: suspend () -> Boolean) {
-        withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO + NonCancellable) {
             grantMutex.withLock {
                 if (ledger.isActive(grantKey) || stillReferenced()) return@withLock
                 val uri = runCatching { grantKey.toUri() }.getOrNull() ?: return@withLock
@@ -97,7 +98,7 @@ class PersistedUriPermissionManager(
             return block()
         } finally {
             if (ledger.release(key)) {
-                withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO + NonCancellable) {
                     grantMutex.withLock {
                         if (!ledger.isActive(key) && !keep(key)) {
                             val parsed = runCatching { key.toUri() }.getOrNull()

@@ -36,6 +36,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -786,7 +787,13 @@ internal constructor(
         try {
             val hashed =
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    runCatching { fileStore.hash(input, MAX_TRACK_BYTES) }.getOrNull()
+                    try {
+                        fileStore.hash(input, MAX_TRACK_BYTES)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
                 } ?: return null
             if (hashed.sizeBytes != document.sizeBytes) return null
             transferred = true
