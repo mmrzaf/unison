@@ -12,7 +12,7 @@ class UnisonWorkerFactory(
     private val roomActive: () -> Boolean,
     private val log: DiagnosticLog,
     private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
-    private val releaseLinkGrant: (String) -> Unit = {},
+    private val releaseLinkGrant: suspend (String) -> Unit = {},
 ) : WorkerFactory() {
     override fun createWorker(
         appContext: Context,

@@ -18,7 +18,7 @@ class CacheCleanupWorker(
     private val roomActive: () -> Boolean,
     private val log: DiagnosticLog,
     private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
-    private val releaseLinkGrant: (String) -> Unit = {},
+    private val releaseLinkGrant: suspend (String) -> Unit = {},
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result =
         try {
@@ -111,7 +111,7 @@ class CacheCleanupWorker(
     private suspend fun expireSource(candidate: TrackSourceEntity, now: Long) {
         val trackId = TrackId(candidate.trackId)
         sourceMutations.withTrack(trackId) {
-            var deleteBytes = false
+            var deleteManagedBytes = false
             var linkedGrant: String? = null
             database.withTransaction {
                 val current =
@@ -119,14 +119,13 @@ class CacheCleanupWorker(
                 if (current.expiresAt == null || current.expiresAt > now) return@withTransaction
                 if (current.sourceType == TRACK_SOURCE_LINKED) linkedGrant = current.grantUri
                 database.trackSourceDao().delete(current)
-                deleteBytes = database.trackSourceDao().countForTrack(current.trackId) == 0
-                if (deleteBytes) database.trackDao().delete(current.trackId)
+                if (database.trackSourceDao().countForTrack(current.trackId) == 0) {
+                    deleteManagedBytes = current.sourceType == TRACK_SOURCE_MANAGED
+                    database.trackDao().delete(current.trackId)
+                }
             }
-            if (deleteBytes) store.requestDelete(trackId)
-            val grant = linkedGrant
-            if (grant != null && database.trackSourceDao().countLinkedByGrant(grant) == 0) {
-                releaseLinkGrant(grant)
-            }
+            if (deleteManagedBytes) store.requestDelete(trackId)
+            linkedGrant?.let { grant -> releaseLinkGrant(grant) }
         }
     }
 

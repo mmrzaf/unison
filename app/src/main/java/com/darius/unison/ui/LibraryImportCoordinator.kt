@@ -99,10 +99,7 @@ internal class LibraryImportCoordinator(
                 message.value = "Unison could not read this folder"
             } finally {
                 if (!handedOff) {
-                    container.persistedUriPermissions.releaseIfUnused(
-                        treeUri,
-                        container.trackRepository.linkedGrantUris(),
-                    )
+                    container.trackRepository.releaseGrantIfUnused(treeUri.toString())
                 }
                 _importProgress.value = null
                 activeOperationCount.update { (it - 1).coerceAtLeast(0) }
@@ -245,12 +242,7 @@ internal class LibraryImportCoordinator(
         _pendingMusicImport.value = null
         if (destination == null || !destination.hasDestination) {
             pending.folderGrantUri?.let { grant ->
-                scope.launch {
-                    container.persistedUriPermissions.releaseIfUnused(
-                        grant,
-                        container.trackRepository.linkedGrantUris(),
-                    )
-                }
+                scope.launch { container.trackRepository.releaseGrantIfUnused(grant.toString()) }
             }
             return
         }
@@ -389,24 +381,14 @@ internal class LibraryImportCoordinator(
         val uniqueUris = uris.distinct()
         if (uniqueUris.isEmpty()) {
             folderGrantUri?.let { grant ->
-                scope.launch {
-                    container.persistedUriPermissions.releaseIfUnused(
-                        grant,
-                        container.trackRepository.linkedGrantUris(),
-                    )
-                }
+                scope.launch { container.trackRepository.releaseGrantIfUnused(grant.toString()) }
             }
             return
         }
         if (importJob?.isActive == true) {
             message.value = "Finish or cancel the current import first"
             folderGrantUri?.let { grant ->
-                scope.launch {
-                    container.persistedUriPermissions.releaseIfUnused(
-                        grant,
-                        container.trackRepository.linkedGrantUris(),
-                    )
-                }
+                scope.launch { container.trackRepository.releaseGrantIfUnused(grant.toString()) }
             }
             return
         }
@@ -524,10 +506,7 @@ internal class LibraryImportCoordinator(
                 message.value = "Unison could not add this music"
             } finally {
                 folderGrantUri?.let { grant ->
-                    container.persistedUriPermissions.releaseIfUnused(
-                        grant,
-                        container.trackRepository.linkedGrantUris(),
-                    )
+                    container.trackRepository.releaseGrantIfUnused(grant.toString())
                 }
                 _importProgress.value = null
                 activeOperationCount.update { (it - 1).coerceAtLeast(0) }

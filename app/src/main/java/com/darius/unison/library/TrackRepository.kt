@@ -2,7 +2,6 @@ package com.darius.unison.library
 
 import android.content.ContentResolver
 import android.content.Context
-import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.storage.StorageManager
@@ -66,7 +65,8 @@ internal constructor(
     private val log: DiagnosticLog,
     availableStorageBytes: (() -> Long)? = null,
     private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
-    private val grantLedger: UriPermissionLedger = UriPermissionLedger(),
+    private val persistedGrants: PersistedUriPermissionManager =
+        PersistedUriPermissionManager(context.contentResolver),
 ) : TrackStore {
     private val importStorageGate =
         ImportStorageGate(
@@ -191,7 +191,7 @@ internal constructor(
             val linked = database.trackSourceDao().linkedSourceForTrack(trackId.value)
             if (linked != null) {
                 if (!isLinkedSourceValid(linked)) return@withContext null
-                val uri = linked.uri?.let(Uri::parse) ?: return@withContext null
+                val uri = linked.uri?.toUri() ?: return@withContext null
                 val size = linked.documentSizeBytes ?: return@withContext null
                 return@withContext PlaybackSource(uri.toString(), size)
             }
@@ -208,7 +208,7 @@ internal constructor(
             val linked = database.trackSourceDao().linkedSourceForTrack(trackId.value)
             if (linked != null) {
                 if (!isLinkedSourceValid(linked)) return@withContext null
-                val uri = linked.uri?.let(Uri::parse) ?: return@withContext null
+                val uri = linked.uri?.toUri() ?: return@withContext null
                 val size = linked.documentSizeBytes ?: return@withContext null
                 return@withContext object : UploadSource {
                     override val sizeBytes: Long = size
@@ -236,6 +236,11 @@ internal constructor(
         }
 
     suspend fun linkedGrantUris(): Set<String> = database.trackSourceDao().linkedGrantUris().toSet()
+
+    /** Releases persisted grants that no active linked track references. */
+    suspend fun reconcileLinkedGrants() {
+        persistedGrants.reconcile { database.trackSourceDao().linkedGrantUris().toSet() }
+    }
 
     /**
      * Returns linked tracks whose document is missing or no longer matches its recorded identity.
@@ -296,7 +301,7 @@ internal constructor(
             val entity =
                 database.trackDao().get(trackId.value)
                     ?: error("This song is no longer in the library")
-            val uri = linked.uri?.let(Uri::parse) ?: error("The linked file is unavailable")
+            val uri = linked.uri?.toUri() ?: error("The linked file is unavailable")
             val result =
                 copyWithStorageBudget(context.contentResolver, uri) { input, copyLimit ->
                     fileStore.copyAndHashWithLease(
@@ -756,23 +761,29 @@ internal constructor(
      */
     private suspend fun prepareLinkedBase(uri: Uri, grantHint: Uri? = null): LinkedBase? {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
+        val document = queryLinkedDocumentMetadata(uri) ?: return null
+        if (!isSeekableDocument(uri)) return null
         val grantUri = grantHint ?: linkedGrantTarget(uri)
         val grantKey = grantUri.toString()
         val dao = database.trackSourceDao()
-        val existingGrants = dao.linkedGrantUris().toSet()
-        val activeGrants = grantLedger.activeUris().count { it !in existingGrants }
-        if (
-            grantKey !in existingGrants && existingGrants.size + activeGrants >= MAX_LINKED_GRANTS
-        ) {
-            log.debug(TAG, DiagnosticCategory.STORAGE, "storage.track.link_cap_reached")
-            return null
-        }
-        val document = queryLinkedDocumentMetadata(uri) ?: return null
-        if (!isSeekableDocument(uri)) return null
-        grantLedger.acquire(grantKey)
+        val admitted =
+            persistedGrants.acquireReadGrant(uri = grantUri, grantKey = grantKey) { activeGrants ->
+                val existingGrants = dao.linkedGrantUris().toSet()
+                val allowed =
+                    LinkedGrantPolicy.allows(
+                        grantKey = grantKey,
+                        existingGrants = existingGrants,
+                        activeGrants = activeGrants,
+                        maxGrants = MAX_LINKED_GRANTS,
+                    )
+                if (!allowed) {
+                    log.debug(TAG, DiagnosticCategory.STORAGE, "storage.track.link_cap_reached")
+                }
+                allowed
+            }
+        if (!admitted) return null
         var transferred = false
         try {
-            if (!hasPersistedReadGrant(grantKey) && !persistReadGrant(grantUri)) return null
             val hashed =
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     runCatching { fileStore.hash(input, MAX_TRACK_BYTES) }.getOrNull()
@@ -892,9 +903,9 @@ internal constructor(
             .getOrDefault(false)
 
     private suspend fun isLinkedSourceValid(source: TrackSourceEntity): Boolean {
-        val uri = source.uri?.let(Uri::parse) ?: return false
+        val uri = source.uri?.toUri() ?: return false
         val grantKey = source.grantUri ?: return false
-        if (!hasPersistedReadGrant(grantKey)) return false
+        if (!persistedGrants.hasPersistedReadGrant(grantKey)) return false
         val expectedSize = source.documentSizeBytes ?: return false
         val expectedModified = source.documentLastModified ?: return false
         val metadata = queryLinkedDocumentMetadata(uri) ?: return false
@@ -915,36 +926,17 @@ internal constructor(
         return uri
     }
 
-    private fun hasPersistedReadGrant(grantKey: String): Boolean =
-        context.contentResolver.persistedUriPermissions.any { permission ->
-            permission.isReadPermission && permission.uri.toString() == grantKey
-        }
-
-    private fun persistReadGrant(uri: Uri): Boolean =
-        runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-                true
-            }
-            .getOrDefault(false)
-
     private suspend fun finishGrantReference(grantKey: String) {
-        if (!grantLedger.release(grantKey)) return
-        releaseGrantIfUnused(grantKey)
+        persistedGrants.releaseReadGrant(grantKey) {
+            database.trackSourceDao().countLinkedByGrant(grantKey) > 0
+        }
     }
 
-    private suspend fun releaseGrantIfUnused(grantKey: String?) {
+    /** Releases a persisted grant when no active linked track or in-flight import still uses it. */
+    suspend fun releaseGrantIfUnused(grantKey: String?) {
         val key = grantKey?.takeIf(String::isNotEmpty) ?: return
-        if (grantLedger.isActive(key)) return
-        if (database.trackSourceDao().countLinkedByGrant(key) > 0) return
-        val uri = runCatching { key.toUri() }.getOrNull() ?: return
-        runCatching {
-            context.contentResolver.releasePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
+        persistedGrants.releaseIfUnused(key) {
+            database.trackSourceDao().countLinkedByGrant(key) > 0
         }
     }
 

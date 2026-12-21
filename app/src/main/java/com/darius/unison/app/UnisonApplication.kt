@@ -8,6 +8,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.darius.unison.storage.CacheCleanupWorker
+import com.darius.unison.storage.UnisonDatabase
 import com.darius.unison.util.DiagnosticCategory
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -33,9 +34,19 @@ class UnisonApplication : Application(), Configuration.Provider {
         val appContainer = container
         appScope.launch {
             try {
-                appContainer.persistedUriPermissions.releaseAllUnused(
-                    keepUris = appContainer.trackRepository.linkedGrantUris()
+                UnisonDatabase.cleanupBaselineTrash(appContainer.appContext.filesDir)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                appContainer.diagnostics.warn(
+                    "UnisonApplication",
+                    DiagnosticCategory.STORAGE,
+                    "storage.baseline_cleanup_failed",
+                    throwable = error,
                 )
+            }
+            try {
+                appContainer.trackRepository.reconcileLinkedGrants()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
