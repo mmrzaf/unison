@@ -1,7 +1,5 @@
 package com.darius.unison.library
 
-import android.content.ContentResolver
-import android.content.Intent
 import android.net.Uri
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +8,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** The platform's persisted read grants, abstracted so grant lifecycle logic can be tested. */
+interface UriGrantStore {
+    fun persistedReadGrantKeys(): Set<String>
+
+    /** Takes a persisted read grant; false when the platform refuses it. */
+    fun persistRead(uri: Uri): Boolean
+
+    fun releaseRead(uri: Uri)
+}
+
 /**
  * Owns persisted SAF read grants and the in-memory ledger that protects grants used by in-flight
  * operations. All grant mutations are serialized so startup reconciliation, folder scans, linked
@@ -17,7 +25,7 @@ import kotlinx.coroutines.withContext
  * publishing.
  */
 class PersistedUriPermissionManager(
-    private val resolver: ContentResolver,
+    private val store: UriGrantStore,
     private val ledger: UriPermissionLedger = UriPermissionLedger(),
 ) {
     private val grantMutex = Mutex()
@@ -56,8 +64,9 @@ class PersistedUriPermissionManager(
             }
         }
 
-    suspend fun hasPersistedReadGrant(grantKey: String): Boolean =
-        withContext(Dispatchers.IO) { hasPersistedReadGrantLocked(grantKey) }
+    /** Snapshot of the persisted read grants, so many sources can be checked with one query. */
+    suspend fun persistedReadGrantKeys(): Set<String> =
+        withContext(Dispatchers.IO) { store.persistedReadGrantKeys() }
 
     suspend fun persistReadPermission(uri: Uri): Boolean =
         withContext(Dispatchers.IO) {
@@ -117,45 +126,26 @@ class PersistedUriPermissionManager(
     suspend fun reconcile(keep: suspend () -> Set<String>) =
         withContext(Dispatchers.IO) {
             grantMutex.withLock {
-                val keepUris = keep()
-                resolver.persistedUriPermissions
-                    .asSequence()
-                    .filter {
-                        it.isReadPermission &&
-                            !ledger.isActive(it.uri.toString()) &&
-                            it.uri.toString() !in keepUris
+                val keepKeys = keep()
+                store
+                    .persistedReadGrantKeys()
+                    .filter { key -> !ledger.isActive(key) && key !in keepKeys }
+                    .forEach { key ->
+                        runCatching { key.toUri() }.getOrNull()?.let(store::releaseRead)
                     }
-                    .map { it.uri }
-                    .toList()
-                    .forEach(::releaseReadPermissionLocked)
             }
         }
 
     private fun hasPersistedReadGrantLocked(grantKey: String): Boolean =
-        resolver.persistedUriPermissions.any { permission ->
-            permission.isReadPermission && permission.uri.toString() == grantKey
-        }
+        grantKey in store.persistedReadGrantKeys()
 
     private fun persistReadGrantLocked(
         uri: Uri,
         grantKey: String = uri.toString(),
     ): Boolean {
         if (hasPersistedReadGrantLocked(grantKey)) return true
-        val taken =
-            runCatching {
-                    resolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
-                    true
-                }
-                .getOrDefault(false)
-        return taken && hasPersistedReadGrantLocked(grantKey)
+        return store.persistRead(uri) && hasPersistedReadGrantLocked(grantKey)
     }
 
-    private fun releaseReadPermissionLocked(uri: Uri) {
-        runCatching {
-            resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    }
+    private fun releaseReadPermissionLocked(uri: Uri) = store.releaseRead(uri)
 }

@@ -1,6 +1,7 @@
 package com.darius.unison.app
 
 import android.content.Context
+import com.darius.unison.library.ContentResolverGrantStore
 import com.darius.unison.library.ImportManager
 import com.darius.unison.library.PersistedUriPermissionManager
 import com.darius.unison.library.PlaylistRepository
@@ -18,7 +19,8 @@ class AppContainer(context: Context) {
     val diagnostics = androidDiagnosticLog(appContext)
     val settings = UnisonSettings(appContext, diagnostics)
     val roomStore = RoomStore()
-    val persistedUriPermissions = PersistedUriPermissionManager(appContext.contentResolver)
+    val persistedUriPermissions =
+        PersistedUriPermissionManager(ContentResolverGrantStore(appContext.contentResolver))
     val trackRepository =
         TrackRepository(
             appContext,

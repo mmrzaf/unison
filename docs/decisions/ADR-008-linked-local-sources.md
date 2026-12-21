@@ -21,7 +21,10 @@ forward.
   documents are copied.
 - Linked sources are validated by size and modification time before playback or upload. A changed or
   missing source is surfaced with re-pick (same content hash only) or remove. Persisted grants are
-  tracked by a ledger with a hard cap below the platform limit.
+  tracked by a ledger with a hard cap of 256 grants, half the 512 Android 11+ keeps before it silently
+  evicts the oldest. A folder or M3U music folder is one grant for all of its documents; a
+  multi-file pick is one grant per file. Documents that exceed the cap are copied and the import
+  result says so, because the platform offers no way to link them.
 - Player and transfer paths resolve bytes through one descriptor-based source abstraction, not a
   raw `File` assumption. The playback director owns player-facing resolution and lifecycle.
 - 1.3.0 resets local data to a fresh schema baseline. An upgrade from 1.2.0 clears the local library,
@@ -31,6 +34,9 @@ forward.
   and shuffles order with a seeded RNG.
 
 ## Consequences
+
+- An import reports what it did (linked, copied, copied because of the grant limit, skipped), taken
+  from the per-document outcome and never inferred from database state afterwards.
 
 - All import paths must know whether they create a managed copy or a linked source; an ambiguous
   path fails closed to a managed copy.

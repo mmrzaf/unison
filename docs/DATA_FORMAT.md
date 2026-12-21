@@ -30,7 +30,8 @@ chosen document provider and are referenced by persisted SAF grants.
 
 Active room state is memory-only and never persisted. Persisted URI permissions are reconciled at
 startup: grants referenced by active linked tracks are preserved, orphaned operation grants are
-released, and linked grants are capped below the platform limit (64 distinct grant roots).
+released, and linked grants are capped below the platform limit (256 distinct grant roots; a folder or M3U music
+folder is one root for all of its documents, a multi-file pick is one root per file).
 
 ## Changing it
 

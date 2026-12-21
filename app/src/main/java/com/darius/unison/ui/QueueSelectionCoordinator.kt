@@ -62,7 +62,7 @@ internal class QueueSelectionCoordinator(
             PendingQueueSelection(
                 id = next.id,
                 title = next.title,
-                totalCount = unique.size,
+                totalCount = candidates.size,
                 availableSlots = availableSlots,
             )
     }

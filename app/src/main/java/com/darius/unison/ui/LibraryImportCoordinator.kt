@@ -412,7 +412,6 @@ internal class LibraryImportCoordinator(
                         _importProgress.value = ImportProgress(completed, total)
                     }
                 val trackIds = result.tracks.map { it.trackId }.distinct()
-                val linkedTrackIds = container.trackRepository.linkedTrackIdsAmong(trackIds)
                 var skippedCount = result.skippedCount
                 if (destination.addToRoom && trackIds.isNotEmpty()) {
                     queueSelection.request(
@@ -482,8 +481,9 @@ internal class LibraryImportCoordinator(
                 message.value =
                     importCompletionMessage(
                         importedCount = trackIds.size,
-                        linkedCount = linkedTrackIds.size,
-                        copiedCount = trackIds.size - linkedTrackIds.size,
+                        linkedCount = result.linkedCount,
+                        copiedCount = result.copiedCount,
+                        linkLimitedCount = result.linkLimitedCount,
                         skippedCount = skippedCount,
                         importErrorCount = result.errors.size,
                         playlistFailures = playlistFailures,
@@ -522,6 +522,7 @@ internal class LibraryImportCoordinator(
         importedCount: Int,
         linkedCount: Int,
         copiedCount: Int,
+        linkLimitedCount: Int,
         skippedCount: Int,
         importErrorCount: Int,
         playlistFailures: Int,
@@ -556,11 +557,15 @@ internal class LibraryImportCoordinator(
                 "Added $importedCount ${if (importedCount == 1) "song" else "songs"} to $suffix"
             }
         val notes = buildList {
-            if (destination.keepsInLibrary && copiedCount > 0) {
+            val copiedTotal = copiedCount + linkLimitedCount
+            if (copiedTotal > 0) {
                 add(
-                    if (linkedCount > 0) "$linkedCount linked, $copiedCount copied"
-                    else "$copiedCount copied"
+                    if (linkedCount > 0) "$linkedCount linked, $copiedTotal copied"
+                    else "$copiedTotal copied"
                 )
+            }
+            if (linkLimitedCount > 0) {
+                add("Android limits remembered files; add a folder to link more")
             }
             if (skippedCount > 0) {
                 add("skipped $skippedCount duplicate${if (skippedCount == 1) "" else "s"}")

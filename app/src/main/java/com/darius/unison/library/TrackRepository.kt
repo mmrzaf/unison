@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -33,7 +34,6 @@ import com.darius.unison.util.AudioMimePolicy
 import com.darius.unison.util.DiagnosticCategory
 import com.darius.unison.util.DiagnosticLog
 import java.io.File
-import java.io.FileInputStream
 import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -56,7 +56,23 @@ enum class LibrarySort {
     ALBUM,
 }
 
-data class ImportedTrack(val descriptor: TrackDescriptor, val created: Boolean)
+/** How an import call left a track stored. */
+enum class ImportStorage {
+    /** Read in place from the user's document provider. */
+    LINKED,
+
+    /** Copied into app-owned storage because the document cannot or should not be linked. */
+    COPIED,
+
+    /** Copied because the persisted-grant budget for linked documents is used up. */
+    COPIED_LINK_LIMIT,
+}
+
+data class ImportedTrack(
+    val descriptor: TrackDescriptor,
+    val created: Boolean,
+    val storage: ImportStorage,
+)
 
 class TrackRepository
 internal constructor(
@@ -67,7 +83,8 @@ internal constructor(
     availableStorageBytes: (() -> Long)? = null,
     private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
     private val persistedGrants: PersistedUriPermissionManager =
-        PersistedUriPermissionManager(context.contentResolver),
+        PersistedUriPermissionManager(ContentResolverGrantStore(context.contentResolver)),
+    private val maxLinkedGrants: Int = MAX_LINKED_GRANTS,
 ) : TrackStore {
     private val importStorageGate =
         ImportStorageGate(
@@ -189,12 +206,7 @@ internal constructor(
 
     override suspend fun requirePlaybackSource(trackId: TrackId): PlaybackSource? =
         withContext(Dispatchers.IO) {
-            linkedPlaybackSource(trackId)?.let {
-                return@withContext it
-            }
-            requireReadableFile(trackId)?.let { file ->
-                PlaybackSource(Uri.fromFile(file).toString(), file.length())
-            }
+            linkedPlaybackSource(trackId) ?: super.requirePlaybackSource(trackId)
         }
 
     override suspend fun linkedPlaybackSource(trackId: TrackId): PlaybackSource? =
@@ -203,9 +215,9 @@ internal constructor(
                 database.trackSourceDao().linkedSourceForTrack(trackId.value)
                     ?: return@withContext null
             if (!isLinkedSourceValid(linked)) return@withContext null
-            val uri = linked.uri?.toUri() ?: return@withContext null
+            val uri = linked.uri ?: return@withContext null
             val size = linked.documentSizeBytes ?: return@withContext null
-            PlaybackSource(uri.toString(), size)
+            PlaybackSource(uri, size)
         }
 
     override suspend fun openUploadSource(
@@ -214,51 +226,14 @@ internal constructor(
     ): UploadSource? =
         withContext(Dispatchers.IO) {
             val linked = database.trackSourceDao().linkedSourceForTrack(trackId.value)
-            if (linked != null) {
-                if (!isLinkedSourceValid(linked)) return@withContext null
-                val uri = linked.uri?.toUri() ?: return@withContext null
-                val size = linked.documentSizeBytes ?: return@withContext null
-                return@withContext object : UploadSource {
-                    override val sizeBytes: Long = size
-
-                    override fun openInputStream(offset: Long): InputStream {
-                        val input =
-                            context.contentResolver.openInputStream(uri)
-                                ?: error("Linked document is unavailable")
-                        if (offset > 0L) skipFully(input, offset)
-                        return input
-                    }
-
-                    override fun close() = Unit
-                }
-            }
-            val leased = requireReadableFileWithLease(trackId, reason) ?: return@withContext null
-            object : UploadSource {
-                override val sizeBytes: Long = leased.file.length()
-
-                override fun openInputStream(offset: Long): InputStream =
-                    FileInputStream(leased.file).also { it.channel.position(offset) }
-
-                override fun close() = leased.lease.close()
-            }
+            if (linked == null) return@withContext super.openUploadSource(trackId, reason)
+            if (!isLinkedSourceValid(linked)) return@withContext null
+            val uri = linked.uri?.toUri() ?: return@withContext null
+            val size = linked.documentSizeBytes ?: return@withContext null
+            LinkedUploadSource(context.contentResolver, uri, size)
         }
 
     suspend fun linkedGrantUris(): Set<String> = database.trackSourceDao().linkedGrantUris().toSet()
-
-    suspend fun linkedTrackIdsAmong(trackIds: Collection<TrackId>): Set<TrackId> {
-        if (trackIds.isEmpty()) return emptySet()
-        val dao = database.trackSourceDao()
-        val result = linkedSetOf<TrackId>()
-        trackIds
-            .asSequence()
-            .map(TrackId::value)
-            .distinct()
-            .chunked(SQLITE_BIND_CHUNK_SIZE)
-            .forEach { chunk ->
-                dao.linkedTrackIdsIn(chunk).forEach { id -> result += TrackId(id) }
-            }
-        return result
-    }
 
     /** Releases persisted grants that no active linked track references. */
     suspend fun reconcileLinkedGrants() {
@@ -270,14 +245,13 @@ internal constructor(
      */
     suspend fun validateLinkedSources(): Set<TrackId> =
         withContext(Dispatchers.IO) {
+            val grantKeys = persistedGrants.persistedReadGrantKeys()
             database
                 .trackSourceDao()
                 .linkedSources()
-                .filterNot { source -> isLinkedSourceValid(source) }
+                .filterNot { source -> isLinkedSourceValid(source, grantKeys) }
                 .mapTo(linkedSetOf()) { source -> TrackId(source.trackId) }
         }
-
-    suspend fun sourceIsAvailable(trackId: TrackId): Boolean = hasVerifiedSource(trackId)
 
     /**
      * Replaces a linked document after the user picks the same bytes from a new URI. The content
@@ -293,7 +267,17 @@ internal constructor(
                 database.trackDao().get(trackId.value)
                     ?: error("This song is no longer in the library")
             val link =
-                prepareLinkedBase(uri) ?: error("Choose a local audio file that can stay linked")
+                when (val preparation = prepareLinkedBase(uri)) {
+                    is LinkPreparation.Ready -> preparation.base
+                    is LinkPreparation.Ineligible ->
+                        error(
+                            if (preparation.reason == LinkIneligibility.GRANT_LIMIT) {
+                                "Unison is already remembering as many files as Android allows"
+                            } else {
+                                "Choose a local audio file that can stay linked"
+                            }
+                        )
+                }
             try {
                 if (link.trackId != trackId || link.sizeBytes != entity.sizeBytes) {
                     error("Choose the same audio file to restore this song")
@@ -537,35 +521,64 @@ internal constructor(
                     ),
             )
 
+            var copiedStorage = ImportStorage.COPIED
             if (allowLinked && uri.scheme == ContentResolver.SCHEME_CONTENT) {
-                val link =
-                    prepareLinkedImport(uri, name, metadata, mimeResolution.mimeType, grantHint)
-                if (link != null) {
-                    try {
-                        val existing =
-                            database
-                                .trackSourceDao()
-                                .getForTrack(link.descriptor.trackId.value)
-                                .firstOrNull()
-                        if (
-                            existing != null &&
-                                existing.sourceType == TRACK_SOURCE_LINKED &&
-                                isStoredSourceValid(existing, link.descriptor.sizeBytes)
-                        ) {
-                            return@withContext ImportedTrack(link.descriptor, created = false)
-                        }
-                        val created =
-                            registerLinkedDocument(
-                                link.descriptor,
-                                link.uri,
-                                link.grantUri,
-                                link.sizeBytes,
-                                link.lastModified,
-                                retentionPolicy,
+                when (val preparation = prepareLinkedBase(uri, grantHint)) {
+                    is LinkPreparation.Ready -> {
+                        val base = preparation.base
+                        try {
+                            val descriptor =
+                                normalizeDescriptor(
+                                    TrackDescriptor(
+                                        trackId = base.trackId,
+                                        sizeBytes = base.sizeBytes,
+                                        mimeType = mimeResolution.mimeType,
+                                        durationMs = metadata.durationMs,
+                                        title = metadata.title,
+                                        artist = metadata.artist,
+                                        album = metadata.album,
+                                        originalFileName = name,
+                                    )
+                                )
+                            val existing =
+                                database
+                                    .trackSourceDao()
+                                    .getForTrack(descriptor.trackId.value)
+                                    .firstOrNull()
+                            if (
+                                existing != null &&
+                                    existing.sourceType == TRACK_SOURCE_LINKED &&
+                                    isStoredSourceValid(existing, descriptor.sizeBytes)
+                            ) {
+                                return@withContext ImportedTrack(
+                                    descriptor,
+                                    created = false,
+                                    storage = ImportStorage.LINKED,
+                                )
+                            }
+                            val created =
+                                registerLinkedDocument(
+                                    descriptor,
+                                    base.uri,
+                                    base.grantUri,
+                                    base.sizeBytes,
+                                    base.lastModified,
+                                    retentionPolicy,
+                                )
+                            return@withContext ImportedTrack(
+                                descriptor,
+                                created,
+                                ImportStorage.LINKED,
                             )
-                        return@withContext ImportedTrack(link.descriptor, created)
-                    } finally {
-                        finishGrantReference(link.grantUri.toString())
+                        } finally {
+                            finishGrantReference(base.grantUri.toString())
+                        }
+                    }
+                    is LinkPreparation.Ineligible -> {
+                        logLinkIneligible(preparation.reason)
+                        if (preparation.reason == LinkIneligibility.GRANT_LIMIT) {
+                            copiedStorage = ImportStorage.COPIED_LINK_LIMIT
+                        }
                     }
                 }
             }
@@ -602,7 +615,7 @@ internal constructor(
                         retentionPolicy,
                         skipIfExistingValid = true,
                     )
-                ImportedTrack(descriptor, created)
+                ImportedTrack(descriptor, created, copiedStorage)
             } finally {
                 result.lease.close()
             }
@@ -729,14 +742,6 @@ internal constructor(
         val lastModified: Long,
     )
 
-    private data class LinkedDocument(
-        val uri: Uri,
-        val grantUri: Uri,
-        val descriptor: TrackDescriptor,
-        val sizeBytes: Long,
-        val lastModified: Long,
-    )
-
     private data class LinkedDocumentMetadata(val sizeBytes: Long, val lastModified: Long)
 
     private data class ProviderDocumentMetadata(
@@ -745,78 +750,53 @@ internal constructor(
         val virtual: Boolean,
     )
 
-    private suspend fun prepareLinkedImport(
-        uri: Uri,
-        name: String?,
-        metadata: AudioMetadata,
-        mimeType: String?,
-        grantHint: Uri?,
-    ): LinkedDocument? {
-        val base = prepareLinkedBase(uri, grantHint) ?: return null
-        var transferred = false
-        try {
-            val descriptor =
-                runCatching {
-                        normalizeDescriptor(
-                            TrackDescriptor(
-                                trackId = base.trackId,
-                                sizeBytes = base.sizeBytes,
-                                mimeType = mimeType,
-                                durationMs = metadata.durationMs,
-                                title = metadata.title,
-                                artist = metadata.artist,
-                                album = metadata.album,
-                                originalFileName = name,
-                            )
-                        )
-                    }
-                    .getOrNull() ?: return null
-            transferred = true
-            return LinkedDocument(
-                uri = base.uri,
-                grantUri = base.grantUri,
-                descriptor = descriptor,
-                sizeBytes = base.sizeBytes,
-                lastModified = base.lastModified,
-            )
-        } finally {
-            if (!transferred) finishGrantReference(base.grantUri.toString())
-        }
+    private enum class LinkIneligibility(val diagnosticReason: String) {
+        NOT_LINKABLE("metadata_or_seek"),
+        GRANT_LIMIT("grant_limit"),
+        GRANT_UNAVAILABLE("grant_unavailable"),
+        UNREADABLE("unreadable"),
+        CHANGED_WHILE_READING("size_changed"),
+    }
+
+    private sealed interface LinkPreparation {
+        /** Holds one grant-ledger reference; the caller must finish it after publication. */
+        data class Ready(val base: LinkedBase) : LinkPreparation
+
+        data class Ineligible(val reason: LinkIneligibility) : LinkPreparation
     }
 
     /**
      * Shared eligibility path: local non-virtual document, size/modification metadata, seekable
      * descriptor, persisted read grant within the cap, and content hash computed without copying.
-     * Returns with one grant-ledger reference held; the caller must finish it after publication.
      */
-    private suspend fun prepareLinkedBase(uri: Uri, grantHint: Uri? = null): LinkedBase? {
-        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
-        val document = queryLinkedDocumentMetadata(uri)
-        if (document == null) {
-            logLinkFallback("metadata_or_seek")
-            return null
+    private suspend fun prepareLinkedBase(uri: Uri, grantHint: Uri? = null): LinkPreparation {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            return LinkPreparation.Ineligible(LinkIneligibility.NOT_LINKABLE)
         }
+        val document =
+            queryLinkedDocumentMetadata(uri, proveSeekable = true)
+                ?: return LinkPreparation.Ineligible(LinkIneligibility.NOT_LINKABLE)
         val grantUri = grantHint ?: uri
         val grantKey = grantUri.toString()
         val dao = database.trackSourceDao()
+        var limitReached = false
         val admitted =
             persistedGrants.acquireReadGrant(uri = grantUri, grantKey = grantKey) { activeGrants ->
-                val existingGrants = dao.linkedGrantUris().toSet()
                 val allowed =
                     LinkedGrantPolicy.allows(
                         grantKey = grantKey,
-                        existingGrants = existingGrants,
+                        existingGrants = dao.linkedGrantUris().toSet(),
                         activeGrants = activeGrants,
-                        maxGrants = MAX_LINKED_GRANTS,
+                        maxGrants = maxLinkedGrants,
                     )
-                if (!allowed) {
-                    log.debug(TAG, DiagnosticCategory.STORAGE, "storage.track.link_cap_reached")
-                }
+                limitReached = !allowed
                 allowed
             }
         if (!admitted) {
-            logLinkFallback("grant_unavailable")
-            return null
+            return LinkPreparation.Ineligible(
+                if (limitReached) LinkIneligibility.GRANT_LIMIT
+                else LinkIneligibility.GRANT_UNAVAILABLE
+            )
         }
         var transferred = false
         try {
@@ -829,34 +809,32 @@ internal constructor(
                     } catch (_: Exception) {
                         null
                     }
-                }
-            if (hashed == null) {
-                logLinkFallback("unreadable")
-                return null
-            }
+                } ?: return LinkPreparation.Ineligible(LinkIneligibility.UNREADABLE)
             if (hashed.sizeBytes != document.sizeBytes) {
-                logLinkFallback("size_changed")
-                return null
+                return LinkPreparation.Ineligible(LinkIneligibility.CHANGED_WHILE_READING)
             }
             transferred = true
-            return LinkedBase(
-                uri = uri,
-                grantUri = grantUri,
-                trackId = hashed.trackId,
-                sizeBytes = hashed.sizeBytes,
-                lastModified = document.lastModified,
+            return LinkPreparation.Ready(
+                LinkedBase(
+                    uri = uri,
+                    grantUri = grantUri,
+                    trackId = hashed.trackId,
+                    sizeBytes = hashed.sizeBytes,
+                    lastModified = document.lastModified,
+                )
             )
         } finally {
             if (!transferred) finishGrantReference(grantKey)
         }
     }
 
-    private fun logLinkFallback(reason: String) {
+    private fun logLinkIneligible(reason: LinkIneligibility) {
         log.debug(
             TAG,
             DiagnosticCategory.STORAGE,
-            "storage.track.link_ineligible",
-            attributes = mapOf("reason" to reason),
+            if (reason == LinkIneligibility.GRANT_LIMIT) "storage.track.link_cap_reached"
+            else "storage.track.link_ineligible",
+            attributes = mapOf("reason" to reason.diagnosticReason),
         )
     }
 
@@ -915,12 +893,28 @@ internal constructor(
             created
         }
 
-    private suspend fun queryLinkedDocumentMetadata(uri: Uri): LinkedDocumentMetadata? {
+    /**
+     * Reads the document identity recorded for a linked source. Linking proves the descriptor is
+     * seekable ([proveSeekable]); later validation trusts the provider columns and opens the
+     * document only when the provider omits size or modification time, so checking a large library
+     * never makes a cloud-backed provider fetch every file.
+     */
+    private fun queryLinkedDocumentMetadata(
+        uri: Uri,
+        proveSeekable: Boolean,
+    ): LinkedDocumentMetadata? {
         val provider = queryProviderDocumentMetadata(uri) ?: return null
         if (provider.virtual) return null
-        val stat = statSeekableDocument(uri) ?: return null
-        val size = provider.sizeBytes?.takeIf { it in 1..MAX_TRACK_BYTES } ?: stat.sizeBytes
-        val modified = provider.lastModified?.takeIf { it > 0L } ?: stat.lastModified
+        val providerSize = provider.sizeBytes?.takeIf { it in 1..MAX_TRACK_BYTES }
+        val providerModified = provider.lastModified?.takeIf { it > 0L }
+        val stat =
+            if (proveSeekable || providerSize == null || providerModified == null) {
+                statSeekableDocument(uri) ?: return null
+            } else {
+                null
+            }
+        val size = providerSize ?: stat?.sizeBytes ?: return null
+        val modified = providerModified ?: stat?.lastModified ?: return null
         if (size !in 1..MAX_TRACK_BYTES || modified <= 0L) return null
         return LinkedDocumentMetadata(size, modified)
     }
@@ -983,13 +977,18 @@ internal constructor(
             }
             .getOrNull()
 
-    private suspend fun isLinkedSourceValid(source: TrackSourceEntity): Boolean {
+    private suspend fun isLinkedSourceValid(source: TrackSourceEntity): Boolean =
+        isLinkedSourceValid(source, persistedGrants.persistedReadGrantKeys())
+
+    private fun isLinkedSourceValid(
+        source: TrackSourceEntity,
+        persistedGrantKeys: Set<String>,
+    ): Boolean {
         val uri = source.uri?.toUri() ?: return false
-        val grantKey = source.grantUri ?: return false
-        if (!persistedGrants.hasPersistedReadGrant(grantKey)) return false
+        if (source.grantUri !in persistedGrantKeys) return false
         val expectedSize = source.documentSizeBytes ?: return false
         val expectedModified = source.documentLastModified ?: return false
-        val metadata = queryLinkedDocumentMetadata(uri) ?: return false
+        val metadata = queryLinkedDocumentMetadata(uri, proveSeekable = false) ?: return false
         return metadata.sizeBytes == expectedSize && metadata.lastModified == expectedModified
     }
 
@@ -1004,16 +1003,6 @@ internal constructor(
         val key = grantKey?.takeIf(String::isNotEmpty) ?: return
         persistedGrants.releaseIfUnused(key) {
             database.trackSourceDao().countLinkedByGrant(key) > 0
-        }
-    }
-
-    private fun skipFully(input: InputStream, bytes: Long) {
-        var remaining = bytes
-        val buffer = ByteArray(8 * 1024)
-        while (remaining > 0) {
-            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-            if (read < 0) error("Linked document ended before offset")
-            if (read > 0) remaining -= read
         }
     }
 
@@ -1173,10 +1162,36 @@ internal constructor(
         private const val SQLITE_BIND_CHUNK_SIZE = 900
         private const val TEMPORARY_DELETE_BATCH_SIZE = 250
         private const val MIN_FREE_SPACE_BYTES = 32L * 1024L * 1024L
-        private const val MAX_LINKED_GRANTS = 64
+
+        // Android 11+ keeps at most 512 persisted grants per app and silently evicts the oldest
+        // beyond that, which would orphan linked songs. Half the limit leaves room for folder
+        // trees and M3U music folders while letting a large multi-file pick stay linked.
+        internal const val MAX_LINKED_GRANTS = 256
         private val SUPPORTED_AUDIO_EXTENSIONS =
             setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "amr", "3gp", "mp4")
     }
+}
+
+/** Streams a linked document through a seekable descriptor so resumes never re-read the prefix. */
+private class LinkedUploadSource(
+    private val resolver: ContentResolver,
+    private val uri: Uri,
+    override val sizeBytes: Long,
+) : UploadSource {
+    override fun openInputStream(offset: Long): InputStream {
+        val descriptor =
+            resolver.openFileDescriptor(uri, "r") ?: error("Linked document is unavailable")
+        return ParcelFileDescriptor.AutoCloseInputStream(descriptor).also { input ->
+            try {
+                input.channel.position(offset)
+            } catch (error: Exception) {
+                input.close()
+                throw error
+            }
+        }
+    }
+
+    override fun close() = Unit
 }
 
 internal fun TrackEntity.toDescriptor() =

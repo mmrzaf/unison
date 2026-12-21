@@ -56,7 +56,8 @@ protocol code should preserve them or explicitly change the product contract.
 - Persisted grants are tracked by a ledger and hard-capped below the platform limit. Shared tree
   grants are released only when the final linked reference is removed, and temporary linked grants
   are released when the source expires. Startup reconciliation preserves only grants referenced by
-  active linked tracks.
+  active linked tracks. A document that cannot be linked only because the cap is reached is copied
+  and reported as such; the cap never makes a link silently disappear.
 - Local data baseline 1.3.0 resets 1.2.0 library, playlist and managed-file state. Source, deletion
   and verification transitions are atomic per track.
 - Imports, playlists and queue additions deduplicate by trackId and report skipped counts. Folder and

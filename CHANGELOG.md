@@ -19,6 +19,13 @@ Unison: local-first, synchronized music playback across nearby Android phones.
   track ids are skipped and reported across imports, playlists and the room queue. Re-importing an
   eligible local document that was previously managed converts it to a linked source and removes
   the managed copy.
+- Import results report what the import itself did: songs linked, copied, and skipped as duplicates.
+  When files are copied only because Android's remembered-file budget is used up (256 grants; a
+  folder counts as one), the message says so and points to folder import, which links any number of
+  files under one grant.
+- Linked-source checks read the provider's size and modification time and open a document only when
+  the provider omits them, so validating a large library does not touch every file. Resumed linked
+  uploads seek instead of re-reading the prefix.
 - Folder imports and oversized queue additions offer All / First N / Random N selection. Random N
   selects across the full source and shuffles insertion order with a seeded RNG.
 

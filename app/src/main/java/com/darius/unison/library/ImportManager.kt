@@ -85,23 +85,14 @@ class ImportManager(
         progressEvents.close()
         val completedResults = results.filterNotNull()
         val successes = completedResults.mapNotNull(Result<ImportedTrack>::getOrNull)
-        val uniqueTracks = LinkedHashMap<TrackId, ImportedTrack>()
-        var skipped = 0
-        for (outcome in successes) {
-            val id = outcome.descriptor.trackId
-            val previous = uniqueTracks[id]
-            if (previous == null) {
-                uniqueTracks[id] = outcome
-                if (!outcome.created) skipped += 1
-            } else {
-                skipped += 1
-                if (outcome.created && !previous.created) uniqueTracks[id] = outcome
-            }
-        }
+        val summary = ImportSummary.of(successes)
         ImportResult(
-            tracks = uniqueTracks.values.map { it.descriptor },
+            tracks = summary.tracks.map { it.descriptor },
             errors = completedResults.mapNotNull { it.exceptionOrNull()?.toUserMessage() },
-            skippedCount = skipped,
+            skippedCount = summary.skippedCount,
+            linkedCount = summary.count(ImportStorage.LINKED),
+            copiedCount = summary.count(ImportStorage.COPIED),
+            linkLimitedCount = summary.count(ImportStorage.COPIED_LINK_LIMIT),
         )
     }
 
@@ -581,8 +572,44 @@ class ImportManager(
     }
 }
 
+/**
+ * Outcome of an audio import. [linkedCount], [copiedCount] and [linkLimitedCount] describe only the
+ * songs this import added; duplicates of songs Unison already had are in [skippedCount].
+ */
 data class ImportResult(
     val tracks: List<TrackDescriptor>,
     val errors: List<String>,
     val skippedCount: Int = 0,
+    val linkedCount: Int = 0,
+    val copiedCount: Int = 0,
+    val linkLimitedCount: Int = 0,
 )
+
+/** Collapses per-document outcomes into unique tracks; duplicates keep the creating outcome. */
+internal class ImportSummary
+private constructor(val tracks: List<ImportedTrack>, val skippedCount: Int) {
+    fun count(storage: ImportStorage): Int = tracks.count { it.created && it.storage == storage }
+
+    companion object {
+        fun of(outcomes: List<ImportedTrack>): ImportSummary {
+            val unique = LinkedHashMap<TrackId, ImportedTrack>()
+            var skipped = 0
+            for (outcome in outcomes) {
+                val id = outcome.descriptor.trackId
+                val previous = unique[id]
+                when {
+                    previous == null -> unique[id] = outcome
+                    // The outcome that added the song represents it; every other one is skipped.
+                    outcome.created && !previous.created -> {
+                        unique[id] = outcome
+                        skipped += 1
+                    }
+                    else -> skipped += 1
+                }
+            }
+            // A song that already existed is skipped even when it appeared only once.
+            skipped += unique.values.count { !it.created }
+            return ImportSummary(unique.values.toList(), skipped)
+        }
+    }
+}

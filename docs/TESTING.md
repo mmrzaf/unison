@@ -106,8 +106,14 @@ Android instrumentation also exercises the integration seams that pure policies 
 - `TrackRepositoryAndroidTest` imports through a real test `ContentProvider`, app-managed filesystem
   publication, and Room transaction, including unknown/underreported provider sizes, low-space rollback
   with no published partial state, persisted normalized sort keys, RECENT ordering after playback, and
-  the managed-source baseline for non-persistable providers (linked documents require persisted SAF
-  opt-in and are covered by the manual provider/re-pick qualification in release evidence);
+  the managed-source baseline for non-persistable providers;
+- `LinkedSourceAndroidTest` drives linked import, the grant limit and its reporting, shared tree
+  grants, changed-document detection, same-content re-pick, removal, copy-to-managed, managed-to-linked
+  conversion, startup reconciliation and temporary expiry against real Room and a real provider. The
+  system's persisted-grant table is replaced by an in-memory `UriGrantStore`, because a test cannot
+  obtain a persistable grant without the system picker, so real picker/provider grants stay in the
+  manual provider/re-pick qualification in release evidence;
+- `ImportSummaryTest` pins how an import reports linked, copied, grant-limited and skipped songs;
 - `RoomRuntimeIdentityAndroidTest` sends the real display-name command through `RoomRuntime` and verifies
   DataStore, runtime identity, and `RoomStore` stay canonical without changing the peer ID;
 - `ManagedFileStoreAndroidStressTest` repeats interrupted/resume/verified-commit behavior on the real

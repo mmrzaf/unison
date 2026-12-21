@@ -19,8 +19,8 @@ class CacheCleanupWorker(
     private val store: ManagedFileStore,
     private val roomActive: () -> Boolean,
     private val log: DiagnosticLog,
-    private val sourceMutations: TrackSourceMutationGate = TrackSourceMutationGate(),
-    private val releaseLinkGrant: suspend (String) -> Unit = {},
+    private val sourceMutations: TrackSourceMutationGate,
+    private val releaseLinkGrant: suspend (String) -> Unit,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result =
         try {
