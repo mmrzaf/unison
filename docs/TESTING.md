@@ -83,9 +83,10 @@ simulation framework:
 - focused tests for duplicate assignments, cancellation ordering, retry/backoff, same-pair admission,
   room reconnect grace, session-tagged transfer terminal events, stale direct-mutation fencing, terminal
   natural-pause replay semantics, pre-33 route-query conservatism, MediaSession command capabilities,
-  long scheduled-command clock remapping, and seeded All / First N / Random N queue selection
-  (`QueueSelectionPolicyTest`, including selection across the full source and shuffled order) and
-  playback-director source revalidation before Media3 queue refresh (`PlaybackDirectorTest`);
+  long scheduled-command clock remapping, linked-grant cap admission (`LinkedGrantPolicyTest`), and
+  seeded All / First N / Random N queue selection (`QueueSelectionPolicyTest`, including selection
+  across the full source and shuffled order) and playback-director source revalidation before Media3
+  queue refresh (`PlaybackDirectorTest`);
 - `RoomLifecycleSeamRegressionTest`: deterministic consume-time checks for obsolete admission, superseded
   connection identity, old-session progress/heartbeat consequences, and terminal replay revision fencing;
 - `ControlConnectionPriorityTest`: exact ready-queue priority plus 2,000 sustained all-lanes-ready cycles
