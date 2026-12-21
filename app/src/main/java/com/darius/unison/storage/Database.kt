@@ -242,6 +242,12 @@ interface TrackSourceDao {
     )
     suspend fun linkedSourceForTrack(trackId: String): TrackSourceEntity?
 
+    @Query(
+        "SELECT COUNT(*) FROM track_sources " +
+            "WHERE trackId = :trackId AND sourceType = 'MANAGED_FILE'"
+    )
+    suspend fun countManagedForTrack(trackId: String): Int
+
     @Query("SELECT COUNT(*) FROM track_sources WHERE sourceType = 'LINKED_DOCUMENT'")
     suspend fun countLinkedSources(): Int
 
@@ -262,6 +268,12 @@ interface TrackSourceDao {
 
     @Query("SELECT trackId FROM track_sources WHERE sourceType = 'LINKED_DOCUMENT'")
     fun observeLinkedTrackIds(): Flow<List<String>>
+
+    @Query(
+        "SELECT trackId FROM track_sources " +
+            "WHERE sourceType = 'LINKED_DOCUMENT' AND trackId IN (:trackIds)"
+    )
+    suspend fun linkedTrackIdsIn(trackIds: List<String>): List<String>
 
     @Query("DELETE FROM track_sources WHERE trackId = :trackId")
     suspend fun deleteForTrack(trackId: String)

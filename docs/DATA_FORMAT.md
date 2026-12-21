@@ -16,8 +16,8 @@ chosen document provider and are referenced by persisted SAF grants.
   - `MANAGED_FILE`: an app-owned content-addressed file with retention policy and optional temporary
     expiry;
   - `LINKED_DOCUMENT`: a local document `uri`, its persisted `grantUri` (the tree root for folder/M3U
-    tree documents), document size and modification time, and retention/expiry. There is no fallback
-    chain and no copy-on-read.
+    tree documents, otherwise the document URI), document size and modification time, and
+    retention/expiry. There is no fallback chain and no copy-on-read.
 - `files/tracks/<2 chars>/<SHA-256 track id>`: the content-addressed managed audio store, with its
   staging, resumable partials, and `.delete-pending` markers (see [Architecture](ARCHITECTURE.md#storage)).
   Linked documents do not create files here unless the user explicitly copies one into Unison.

@@ -41,7 +41,10 @@ class PersistedUriPermissionManager(
                         ledger.release(grantKey)
                         return@withLock false
                     }
-                    if (!hasPersistedReadGrantLocked(grantKey) && !persistReadGrantLocked(uri)) {
+                    if (
+                        !hasPersistedReadGrantLocked(grantKey) &&
+                            !persistReadGrantLocked(uri, grantKey)
+                    ) {
                         ledger.release(grantKey)
                         return@withLock false
                     }
@@ -133,15 +136,22 @@ class PersistedUriPermissionManager(
             permission.isReadPermission && permission.uri.toString() == grantKey
         }
 
-    private fun persistReadGrantLocked(uri: Uri): Boolean =
-        runCatching {
-                resolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-                true
-            }
-            .getOrDefault(false)
+    private fun persistReadGrantLocked(
+        uri: Uri,
+        grantKey: String = uri.toString(),
+    ): Boolean {
+        if (hasPersistedReadGrantLocked(grantKey)) return true
+        val taken =
+            runCatching {
+                    resolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                    true
+                }
+                .getOrDefault(false)
+        return taken && hasPersistedReadGrantLocked(grantKey)
+    }
 
     private fun releaseReadPermissionLocked(uri: Uri) {
         runCatching {

@@ -189,16 +189,23 @@ internal constructor(
 
     override suspend fun requirePlaybackSource(trackId: TrackId): PlaybackSource? =
         withContext(Dispatchers.IO) {
-            val linked = database.trackSourceDao().linkedSourceForTrack(trackId.value)
-            if (linked != null) {
-                if (!isLinkedSourceValid(linked)) return@withContext null
-                val uri = linked.uri?.toUri() ?: return@withContext null
-                val size = linked.documentSizeBytes ?: return@withContext null
-                return@withContext PlaybackSource(uri.toString(), size)
+            linkedPlaybackSource(trackId)?.let {
+                return@withContext it
             }
             requireReadableFile(trackId)?.let { file ->
                 PlaybackSource(Uri.fromFile(file).toString(), file.length())
             }
+        }
+
+    override suspend fun linkedPlaybackSource(trackId: TrackId): PlaybackSource? =
+        withContext(Dispatchers.IO) {
+            val linked =
+                database.trackSourceDao().linkedSourceForTrack(trackId.value)
+                    ?: return@withContext null
+            if (!isLinkedSourceValid(linked)) return@withContext null
+            val uri = linked.uri?.toUri() ?: return@withContext null
+            val size = linked.documentSizeBytes ?: return@withContext null
+            PlaybackSource(uri.toString(), size)
         }
 
     override suspend fun openUploadSource(
@@ -237,6 +244,21 @@ internal constructor(
         }
 
     suspend fun linkedGrantUris(): Set<String> = database.trackSourceDao().linkedGrantUris().toSet()
+
+    suspend fun linkedTrackIdsAmong(trackIds: Collection<TrackId>): Set<TrackId> {
+        if (trackIds.isEmpty()) return emptySet()
+        val dao = database.trackSourceDao()
+        val result = linkedSetOf<TrackId>()
+        trackIds
+            .asSequence()
+            .map(TrackId::value)
+            .distinct()
+            .chunked(SQLITE_BIND_CHUNK_SIZE)
+            .forEach { chunk ->
+                dao.linkedTrackIdsIn(chunk).forEach { id -> result += TrackId(id) }
+            }
+        return result
+    }
 
     /** Releases persisted grants that no active linked track references. */
     suspend fun reconcileLinkedGrants() {
@@ -716,6 +738,12 @@ internal constructor(
 
     private data class LinkedDocumentMetadata(val sizeBytes: Long, val lastModified: Long)
 
+    private data class ProviderDocumentMetadata(
+        val sizeBytes: Long?,
+        val lastModified: Long?,
+        val virtual: Boolean,
+    )
+
     private suspend fun prepareLinkedImport(
         uri: Uri,
         name: String?,
@@ -762,9 +790,12 @@ internal constructor(
      */
     private suspend fun prepareLinkedBase(uri: Uri, grantHint: Uri? = null): LinkedBase? {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
-        val document = queryLinkedDocumentMetadata(uri) ?: return null
-        if (!isSeekableDocument(uri)) return null
-        val grantUri = grantHint ?: linkedGrantTarget(uri)
+        val document = queryLinkedDocumentMetadata(uri)
+        if (document == null) {
+            logLinkFallback("metadata_or_seek")
+            return null
+        }
+        val grantUri = grantHint ?: uri
         val grantKey = grantUri.toString()
         val dao = database.trackSourceDao()
         val admitted =
@@ -782,7 +813,10 @@ internal constructor(
                 }
                 allowed
             }
-        if (!admitted) return null
+        if (!admitted) {
+            logLinkFallback("grant_unavailable")
+            return null
+        }
         var transferred = false
         try {
             val hashed =
@@ -794,8 +828,15 @@ internal constructor(
                     } catch (_: Exception) {
                         null
                     }
-                } ?: return null
-            if (hashed.sizeBytes != document.sizeBytes) return null
+                }
+            if (hashed == null) {
+                logLinkFallback("unreadable")
+                return null
+            }
+            if (hashed.sizeBytes != document.sizeBytes) {
+                logLinkFallback("size_changed")
+                return null
+            }
             transferred = true
             return LinkedBase(
                 uri = uri,
@@ -807,6 +848,15 @@ internal constructor(
         } finally {
             if (!transferred) finishGrantReference(grantKey)
         }
+    }
+
+    private fun logLinkFallback(reason: String) {
+        log.debug(
+            TAG,
+            DiagnosticCategory.STORAGE,
+            "storage.track.link_ineligible",
+            attributes = mapOf("reason" to reason),
+        )
     }
 
     private suspend fun registerLinkedDocument(
@@ -867,47 +917,73 @@ internal constructor(
             created
         }
 
-    private suspend fun queryLinkedDocumentMetadata(uri: Uri): LinkedDocumentMetadata? =
+    private suspend fun queryLinkedDocumentMetadata(uri: Uri): LinkedDocumentMetadata? {
+        val provider = queryProviderDocumentMetadata(uri) ?: return null
+        if (provider.virtual) return null
+        val stat = statSeekableDocument(uri) ?: return null
+        val size = provider.sizeBytes?.takeIf { it in 1..MAX_TRACK_BYTES } ?: stat.sizeBytes
+        val modified = provider.lastModified?.takeIf { it > 0L } ?: stat.lastModified
+        if (size !in 1..MAX_TRACK_BYTES || modified <= 0L) return null
+        return LinkedDocumentMetadata(size, modified)
+    }
+
+    private fun queryProviderDocumentMetadata(uri: Uri): ProviderDocumentMetadata? =
+        queryProviderDocumentMetadata(uri, null)
+            ?: queryProviderDocumentMetadata(
+                uri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    DocumentsContract.Document.COLUMN_FLAGS,
+                ),
+            )
+
+    private fun queryProviderDocumentMetadata(
+        uri: Uri,
+        projection: Array<String>?,
+    ): ProviderDocumentMetadata? =
         runCatching {
-                context.contentResolver
-                    .query(
-                        uri,
-                        arrayOf(
-                            DocumentsContract.Document.COLUMN_SIZE,
-                            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-                            DocumentsContract.Document.COLUMN_FLAGS,
-                        ),
-                        null,
-                        null,
-                        null,
+                context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                    if (!cursor.moveToFirst()) return@use null
+                    val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modifiedIndex =
+                        cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val flagsIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                    val size =
+                        if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex)
+                        else null
+                    val modified =
+                        if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex))
+                            cursor.getLong(modifiedIndex)
+                        else null
+                    val flags =
+                        if (flagsIndex >= 0 && !cursor.isNull(flagsIndex)) cursor.getInt(flagsIndex)
+                        else 0
+                    ProviderDocumentMetadata(
+                        sizeBytes = size,
+                        lastModified = modified,
+                        virtual = flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT != 0,
                     )
-                    ?.use { cursor ->
-                        if (!cursor.moveToFirst()) return@use null
-                        if (cursor.isNull(0) || cursor.isNull(1)) return@use null
-                        val size = cursor.getLong(0)
-                        val lastModified = cursor.getLong(1)
-                        val flags = if (cursor.isNull(2)) 0 else cursor.getInt(2)
-                        if (
-                            size !in 1..MAX_TRACK_BYTES ||
-                                lastModified <= 0L ||
-                                flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT != 0
-                        ) {
-                            null
-                        } else {
-                            LinkedDocumentMetadata(size, lastModified)
-                        }
-                    }
+                }
             }
             .getOrNull()
 
-    private fun isSeekableDocument(uri: Uri): Boolean =
+    /**
+     * Proves the document has a seekable descriptor and supplies size/modification metadata when
+     * the provider omits the optional document columns.
+     */
+    private fun statSeekableDocument(uri: Uri): LinkedDocumentMetadata? =
         runCatching {
                 context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
                     Os.lseek(descriptor.fileDescriptor, 0L, OsConstants.SEEK_CUR)
-                    true
-                } ?: false
+                    val stat = Os.fstat(descriptor.fileDescriptor)
+                    LinkedDocumentMetadata(
+                        sizeBytes = stat.st_size,
+                        lastModified = stat.st_mtime.takeIf { it > 0L }?.times(1_000L) ?: 0L,
+                    )
+                }
             }
-            .getOrDefault(false)
+            .getOrNull()
 
     private suspend fun isLinkedSourceValid(source: TrackSourceEntity): Boolean {
         val uri = source.uri?.toUri() ?: return false
@@ -917,20 +993,6 @@ internal constructor(
         val expectedModified = source.documentLastModified ?: return false
         val metadata = queryLinkedDocumentMetadata(uri) ?: return false
         return metadata.sizeBytes == expectedSize && metadata.lastModified == expectedModified
-    }
-
-    private fun linkedGrantTarget(uri: Uri): Uri {
-        val segments = uri.pathSegments
-        if (segments.size >= 2 && segments[0] == "tree") {
-            val authority = uri.authority
-            if (!authority.isNullOrEmpty()) {
-                return runCatching {
-                        DocumentsContract.buildTreeDocumentUri(authority, segments[1])
-                    }
-                    .getOrDefault(uri)
-            }
-        }
-        return uri
     }
 
     private suspend fun finishGrantReference(grantKey: String) {

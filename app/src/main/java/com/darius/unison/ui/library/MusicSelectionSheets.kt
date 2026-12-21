@@ -102,7 +102,7 @@ internal fun MusicDestinationSheet(
                         if (pending.isM3u) {
                             "Imported playlist songs stay available on this phone."
                         } else if (pending.isFolder) {
-                            "Folder music is linked into your library automatically."
+                            "Local files stay linked in place; others are copied into Unison."
                         } else if (playlistRequiresLibrary) {
                             "Playlist songs are kept in your library automatically."
                         } else {

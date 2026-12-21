@@ -412,6 +412,7 @@ internal class LibraryImportCoordinator(
                         _importProgress.value = ImportProgress(completed, total)
                     }
                 val trackIds = result.tracks.map { it.trackId }.distinct()
+                val linkedTrackIds = container.trackRepository.linkedTrackIdsAmong(trackIds)
                 var skippedCount = result.skippedCount
                 if (destination.addToRoom && trackIds.isNotEmpty()) {
                     queueSelection.request(
@@ -481,6 +482,8 @@ internal class LibraryImportCoordinator(
                 message.value =
                     importCompletionMessage(
                         importedCount = trackIds.size,
+                        linkedCount = linkedTrackIds.size,
+                        copiedCount = trackIds.size - linkedTrackIds.size,
                         skippedCount = skippedCount,
                         importErrorCount = result.errors.size,
                         playlistFailures = playlistFailures,
@@ -517,6 +520,8 @@ internal class LibraryImportCoordinator(
 
     private fun importCompletionMessage(
         importedCount: Int,
+        linkedCount: Int,
+        copiedCount: Int,
         skippedCount: Int,
         importErrorCount: Int,
         playlistFailures: Int,
@@ -550,11 +555,18 @@ internal class LibraryImportCoordinator(
             } else {
                 "Added $importedCount ${if (importedCount == 1) "song" else "songs"} to $suffix"
             }
-        return if (skippedCount > 0) {
-            "$base; skipped $skippedCount duplicate${if (skippedCount == 1) "" else "s"}"
-        } else {
-            base
+        val notes = buildList {
+            if (destination.keepsInLibrary && copiedCount > 0) {
+                add(
+                    if (linkedCount > 0) "$linkedCount linked, $copiedCount copied"
+                    else "$copiedCount copied"
+                )
+            }
+            if (skippedCount > 0) {
+                add("skipped $skippedCount duplicate${if (skippedCount == 1) "" else "s"}")
+            }
         }
+        return if (notes.isEmpty()) base else "$base; ${notes.joinToString("; ")}"
     }
 
     private fun LibraryImportProgress.toUiProgress(): ImportProgress {
