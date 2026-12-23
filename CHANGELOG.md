@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+### Library
+
+- All Music and both song pickers load the whole library while scrolling. They previously stopped at
+  the first loaded page, so songs beyond it were reachable only through search or Select all.
+- Checking whether a track is available no longer deletes its partial download, so an interrupted
+  transfer resumes from its stored offset again.
+- Adding a temporary song to the library keeps it. It previously still expired with the temporary copy.
+- Imported M3U playlists take their name from the document instead of the provider's internal id, and
+  exported playlists keep names written in any script.
+- Linked songs are re-checked once after a folder import settles instead of after every imported song.
+
+### Room and playback
+
+- A playback reference that arrives inside a command's lead time no longer replaces that command with
+  a second, early seek. A phone with an empty queue no longer issues a pause every second.
+- Clock probes are stamped when they arrive, so a busy phone no longer mistakes its own queueing for
+  network delay.
+- A transport command that arrives exactly as the debounce window closes is no longer lost.
+- Rooms found nearby stay on Home. The list used to empty itself about a second after the search ended,
+  when the idle service stopped.
+- Searching again while a room is still being resolved finds that room.
+- Room codes and song counts accept digits typed in any script.
+
+### Interface
+
+- The local connection shows its Wi-Fi password, on Home and in the Listeners sheet. Without it no
+  other phone could join the network.
+- The import banner sits below the content instead of covering Back, Settings and the room menu.
+- Player controls no longer shift under the finger while a transport command settles, and the player
+  shows one progress bar instead of two.
+- On right-to-left phones the seek bar follows the finger, and transport buttons keep their usual
+  order. The seek bar also works with screen readers and keeps the song's duration visible while
+  seeking is unavailable.
+- Song actions in All Music open as the same menu used elsewhere and list only what applies to that
+  song. Cancelling "Add to playlist" no longer leaves selection mode on.
+- Adding songs from an empty library offers to choose audio files.
+- One wording for media that is on its way ("Preparing"), and one message per transfer failure.
+- Song titles, artists and counts read correctly on right-to-left phones, whatever script they use.
+- Queue search and options sit next to the Queue title, and reordering ends with a visible Done button.
+- The player says PAUSED while paused and no longer claims a song is playing while it is still being
+  prepared. A song without an artist no longer shows a hint to choose one.
+- Durations and sizes use the same digits as the rest of the app on phones set to other languages.
+- Rows move aside by their real height while a queue or playlist is reordered.
+- A linked song whose file is gone says so instead of cutting the message off.
+- Each row in a selection list is one checkbox for screen readers.
+- Android 11 phones get a complete color scheme instead of Material's purple defaults.
+
 ## 1.3.0
 
 Unison: local-first, synchronized music playback across nearby Android phones.
