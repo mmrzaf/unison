@@ -61,6 +61,7 @@ class RoomHarnessSmokeTest {
             val setQueueCalls = guest.player.setQueueCalls.get()
             val seekCalls = guest.player.seekItemCalls.get()
             val speedCalls = guest.player.speedCalls.get()
+            val pauseCalls = guest.player.pauseCalls.get()
             advanceTimeBy(60_000)
             runCurrent()
             assertEquals(
@@ -70,6 +71,7 @@ class RoomHarnessSmokeTest {
             )
             assertEquals("no item seeks while idle", seekCalls, guest.player.seekItemCalls.get())
             assertEquals("no speed churn while idle", speedCalls, guest.player.speedCalls.get())
+            assertEquals("no pauses while idle", pauseCalls, guest.player.pauseCalls.get())
         } finally {
             harness.close()
         }

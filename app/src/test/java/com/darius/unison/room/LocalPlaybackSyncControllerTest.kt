@@ -223,8 +223,6 @@ class LocalPlaybackSyncControllerTest {
 
         override suspend fun seekToItem(queueItemId: QueueItemId, positionMs: Long): Boolean = true
 
-        override suspend fun setRepeatCurrentItem(enabled: Boolean) = Unit
-
         override suspend fun setPlaybackSpeed(speed: Float) {
             speedMutationCount++
             mutableState.value = mutableState.value.copy(playbackSpeed = speed)

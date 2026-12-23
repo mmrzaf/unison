@@ -63,8 +63,7 @@ internal class CanonicalPlaybackCoordinator(
         if (!clockSync.synchronized) return
         val queueItem = canonical.queueItemId
         if (queueItem == null) {
-            playerExecutor.cancel("Canonical queue is empty")
-            playerExecutor.synchronize { pause(PlaybackPauseCause.CANONICAL_QUEUE_EMPTY) }
+            stopForEmptyQueue()
             return
         }
         if (snapshot.queue.none { it.queueItemId == queueItem }) {
@@ -83,6 +82,12 @@ internal class CanonicalPlaybackCoordinator(
 
         val coordinatorNow = clockSync.coordinatorNowNs()
         if (canonical.coordinatorTimestampNs > coordinatorNow + futureCommandToleranceNs) {
+            // The reference usually repeats a command this phone already scheduled.
+            if (
+                playerExecutor.ownsScheduledTransport(queueItem, canonical.coordinatorTimestampNs)
+            ) {
+                return
+            }
             if (player.state.value.queueItemId == null) refreshPlayerQueue(snapshot)
             playerExecutor.scheduleSeek(
                 queueItemId = queueItem,
@@ -96,6 +101,7 @@ internal class CanonicalPlaybackCoordinator(
 
         val local = player.state.value
         if (local.queueItemId != queueItem) {
+            if (playerExecutor.ownsScheduledTransport(queueItem)) return
             refreshPlayerQueue(snapshot)
             playerExecutor.scheduleSeek(
                 queueItemId = queueItem,
@@ -215,8 +221,7 @@ internal class CanonicalPlaybackCoordinator(
         val canonical = snapshot.playback
         val queueItemId = canonical.queueItemId
         if (queueItemId == null) {
-            playerExecutor.cancel("Canonical queue is empty")
-            playerExecutor.maintenance { pause(PlaybackPauseCause.CANONICAL_QUEUE_EMPTY) }
+            stopForEmptyQueue()
             return
         }
 
@@ -230,17 +235,22 @@ internal class CanonicalPlaybackCoordinator(
             )
             return
         }
+        if (playerExecutor.ownsScheduledTransport(queueItemId)) return
         val local = player.state.value
         if (local.participation != LocalPlaybackParticipation.ACTIVE) return
+        // Media can become executable inside a command's lead time. Joining the other phones at the
+        // command's own room time is the repair; starting now would run ahead of the room.
+        val executeAtNs = maxOf(coordinatorNowNs, canonical.coordinatorTimestampNs)
+        val positionMs = canonical.projectedPositionMs(executeAtNs)
         if (local.queueItemId != queueItemId) {
             refreshPlayerQueue(snapshot)
             playerExecutor.scheduleSeek(
                 queueItemId = queueItemId,
-                positionMs = canonical.projectedPositionMs(coordinatorNowNs),
+                positionMs = positionMs,
                 resume = canonical.isPlaying,
-                executeAtCoordinatorNs = coordinatorNowNs,
+                executeAtCoordinatorNs = executeAtNs,
             )
-            scheduleQueueRefresh(coordinatorNowNs)
+            scheduleQueueRefresh(executeAtNs)
             return
         }
 
@@ -248,14 +258,14 @@ internal class CanonicalPlaybackCoordinator(
         if (canonical.isPlaying) {
             playerExecutor.schedulePlay(
                 queueItemId = queueItemId,
-                positionMs = canonical.projectedPositionMs(coordinatorNowNs),
-                executeAtCoordinatorNs = coordinatorNowNs,
+                positionMs = positionMs,
+                executeAtCoordinatorNs = executeAtNs,
             )
         } else {
             playerExecutor.schedulePause(
                 queueItemId = queueItemId,
-                positionMs = canonical.projectedPositionMs(coordinatorNowNs),
-                executeAtCoordinatorNs = coordinatorNowNs,
+                positionMs = positionMs,
+                executeAtCoordinatorNs = executeAtNs,
             )
         }
         log.info(
@@ -264,6 +274,13 @@ internal class CanonicalPlaybackCoordinator(
             "sync.local.playback_repaired",
             attributes = mapOf("sync.reason" to reason),
         )
+    }
+
+    /** Every reference repeats an empty queue, so stop only when something could still play. */
+    private suspend fun stopForEmptyQueue() {
+        if (!playerExecutor.hasPendingTransport && !player.state.value.playWhenReady) return
+        playerExecutor.cancel("Canonical queue is empty")
+        playerExecutor.synchronize { pause(PlaybackPauseCause.CANONICAL_QUEUE_EMPTY) }
     }
 
     companion object {

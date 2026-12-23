@@ -693,7 +693,6 @@ def self_test() -> None:
                 "2026-01-01T10:00:01Z",
                 "playback.dispatch.slow",
                 **{
-                    "playback.dispatch_kind": "RECONCILIATION",
                     "operation.queue_wait_ms": 142,
                     "operation.duration_ms": 3,
                 },

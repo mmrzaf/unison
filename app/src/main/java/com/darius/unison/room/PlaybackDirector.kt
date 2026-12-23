@@ -54,8 +54,6 @@ internal class PlaybackDirector(
 
     fun availableTrackIds(): Set<TrackId> = localMedia.availableTrackIds()
 
-    fun cachedSource(trackId: TrackId): PlaybackSource? = localMedia.source(trackId)
-
     fun playerWindowQueue(snapshot: RoomSnapshot): List<QueueItem> =
         PlaybackQueuePolicy.playerWindow(
             snapshot = snapshot,

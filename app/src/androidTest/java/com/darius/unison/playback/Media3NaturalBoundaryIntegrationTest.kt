@@ -73,30 +73,6 @@ class Media3NaturalBoundaryIntegrationTest {
     }
 
     @Test
-    fun repeatOneBoundaryStaysOnRepeatedItemAndCanRearm() = runBlocking {
-        withMedia3Adapter { fixture ->
-            val repeated = fixture.item("repeat", durationMs = 1_400)
-            fixture.adapter.setQueue(listOf(repeated), repeated.queueItemId, 0)
-            fixture.adapter.setRepeatCurrentItem(true)
-
-            assertTrue(fixture.adapter.play())
-            val firstBoundary = fixture.awaitBoundaryAfter(0)
-            assertEquals(repeated.queueItemId, firstBoundary.boundaryEndedQueueItemId)
-
-            // Canonical replay/repeat work positions the item back before the re-arm margin. The
-            // same physical item must then be allowed to produce one future natural boundary.
-            fixture.adapter.seekTo(0)
-            assertTrue(fixture.adapter.play())
-            val secondBoundary = fixture.awaitBoundaryAfter(firstBoundary.itemBoundaryRevision)
-            assertEquals(repeated.queueItemId, secondBoundary.boundaryEndedQueueItemId)
-            assertEquals(
-                firstBoundary.itemBoundaryRevision + 1,
-                secondBoundary.itemBoundaryRevision,
-            )
-        }
-    }
-
-    @Test
     fun explicitReplaySeekRearmsFinalBoundary() = runBlocking {
         withMedia3Adapter { fixture ->
             val only = fixture.item("replay", durationMs = 1_400)

@@ -17,13 +17,10 @@ enum class PlaybackActivityState {
 }
 
 enum class PlaybackPauseCause {
-    USER_TRANSPORT,
     SCHEDULED_TRANSPORT,
     CANONICAL_RECONCILIATION,
     CANONICAL_QUEUE_EMPTY,
-    WATCHDOG_RECONCILIATION,
     OUTPUT_INHIBITION,
-    TRANSITION_CIRCUIT_BREAKER,
     CONNECTION_INTERRUPTION,
     SESSION_END,
     FAILURE_TEARDOWN,
@@ -138,8 +135,6 @@ interface PlayerPort {
     suspend fun seekTo(positionMs: Long)
 
     suspend fun seekToItem(queueItemId: QueueItemId, positionMs: Long): Boolean
-
-    suspend fun setRepeatCurrentItem(enabled: Boolean)
 
     suspend fun setPlaybackSpeed(speed: Float)
 }

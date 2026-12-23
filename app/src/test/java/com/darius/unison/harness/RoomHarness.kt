@@ -18,9 +18,11 @@ import java.net.InetAddress
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestCoroutineScheduler
 
 /** Monotonic clock driven by the test scheduler, so room time and virtual time are the same. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SimClock(private val scheduler: TestCoroutineScheduler) : MonotonicClock {
     override fun nowNs(): Long = BASE_NS + scheduler.currentTime * 1_000_000L
 

@@ -105,9 +105,6 @@ class PlaybackSyncController(tuning: PlaybackSyncTuning = PlaybackSyncProfile.BA
     val baselineSpeed: Float
         get() = learnedBaselineSpeed
 
-    val automaticHardSeekCount: Int
-        get() = hardSeekCount
-
     fun updateTuning(value: PlaybackSyncTuning) {
         if (value == tuning) return
         tuning = value

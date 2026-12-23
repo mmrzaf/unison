@@ -178,6 +178,31 @@ class RoomSessionScenariosTest {
         }
     }
 
+    /** One search shows rooms as they appear, then closes and keeps what it found. */
+    @Test
+    fun aSearchKeepsItsRoomsAndTheNextSearchStartsClean() = runTest {
+        withRoom(temporaryFolder, guestCount = 1, joined = false) { harness, host, guests ->
+            val guest = guests.single()
+            val state = { guest.store.structure.value }
+
+            guest.runtime.submit(AppCommand.StartDiscovery).await()
+            settle(1_000)
+            assertEquals(RoomLifecycleState.DISCOVERING, state().lifecycle)
+            assertEquals(listOf(host.roomId()), state().discoveredRooms.map { it.roomId })
+
+            settle(10_000)
+            assertEquals(RoomLifecycleState.IDLE, state().lifecycle)
+            assertTrue("the search reported its end", state().discoveryCompleted)
+            assertEquals(1, state().discoveredRooms.size)
+
+            harness.discovery.stopAdvertising(host.roomId()!!)
+            guest.runtime.submit(AppCommand.StartDiscovery).await()
+            settle(10_000)
+            assertEquals(emptyList<String>(), state().discoveredRooms.map { it.roomId })
+            RoomInvariants.assertNoFailedEvents(host, guest)
+        }
+    }
+
     private suspend fun joinRoomNoWait(guest: SimDevice, host: SimDevice) {
         guest.runtime
             .submit(

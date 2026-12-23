@@ -1,7 +1,9 @@
 package com.darius.unison.room
 
 import com.darius.unison.model.AppCommand
+import com.darius.unison.model.DiscoveredRoom
 import com.darius.unison.model.HotspotInfo
+import com.darius.unison.model.PeerEndpoint
 import com.darius.unison.model.PeerId
 import com.darius.unison.model.TrackDescriptor
 import com.darius.unison.model.TrackId
@@ -46,6 +48,10 @@ internal sealed interface RoomEvent {
     data class NetworkEnvelopeReceived(
         val sourceConnection: ControlConnection,
         val envelope: Envelope,
+        /**
+         * Stamped on the reader before this event queues; clock probes measure the network only.
+         */
+        val receivedLocalNs: Long,
         val completion: CompletableDeferred<Unit>,
     ) : RoomEvent
 
@@ -75,18 +81,22 @@ internal sealed interface RoomEvent {
 
     data class InitialJoinRetry(val generation: Long) : RoomEvent
 
+    /** The host admitted [connection] but did not deliver the room in time. */
+    data class JoinAcceptanceTimedOut(
+        val generation: Long,
+        val connection: ControlConnection,
+    ) : RoomEvent
+
     data class ReconnectSucceeded(
         val generation: Long,
-        val expectedCoordinatorPeerId: PeerId,
         val connected: ConnectedControl,
+        /** The host this participant dialed, at the address where it answered. */
+        val endpoint: PeerEndpoint,
         val lastSequence: Long,
         val cachedTrackIds: List<TrackId>,
     ) : RoomEvent
 
-    data class ReconnectExhausted(
-        val generation: Long,
-        val lostCoordinatorPeerId: PeerId,
-    ) : RoomEvent
+    data class ReconnectExhausted(val generation: Long) : RoomEvent
 
     /** Coordinator-local network disappeared and did not return inside the bounded grace window. */
     data class LocalNetworkGraceExpired(val generation: Long) : RoomEvent
@@ -129,6 +139,17 @@ internal sealed interface RoomEvent {
 
     data class HotspotChanged(val value: HotspotInfo?, val address: String?) : RoomEvent
 
+    /** [scanGeneration] fences a scan the user already replaced or stopped. */
+    data class DiscoveryRoomFound(
+        val scanGeneration: Long,
+        val room: DiscoveredRoom,
+    ) : RoomEvent
+
+    data class DiscoveryScanFinished(
+        val scanGeneration: Long,
+        val errorMessage: String?,
+    ) : RoomEvent
+
     data class PlayerTransitionObserved(val state: PlayerState) : RoomEvent
 
     data class TransportCommandPhaseObserved(
@@ -160,6 +181,9 @@ internal sealed interface RoomEvent {
     ) : RoomEvent
 
     data class HeartbeatTick(val generation: Long) : RoomEvent
+
+    /** A participant's turn to report clock readiness and probe the host clock. */
+    data class ClockSyncTickDue(val generation: Long) : RoomEvent
 
     /** Low-frequency room/network consequence of the independent local playback sync loop. */
     data class LocalPlaybackStatusDue(val generation: Long) : RoomEvent
@@ -239,6 +263,8 @@ internal val RoomEvent.provenanceRequirement: RoomEventProvenanceRequirement
 
             is RoomEvent.LocalAddressChanged,
             is RoomEvent.HotspotChanged,
+            is RoomEvent.DiscoveryRoomFound,
+            is RoomEvent.DiscoveryScanFinished,
             is RoomEvent.PlayerTransitionObserved -> RoomEventProvenanceRequirement.DEVICE_GLOBAL
 
             is RoomEvent.ControlClosed -> RoomEventProvenanceRequirement.CONNECTION
@@ -249,6 +275,7 @@ internal val RoomEvent.provenanceRequirement: RoomEventProvenanceRequirement
             is RoomEvent.InitialJoinConnected,
             is RoomEvent.InitialJoinFailed,
             is RoomEvent.InitialJoinRetry,
+            is RoomEvent.JoinAcceptanceTimedOut,
             is RoomEvent.ReconnectSucceeded,
             is RoomEvent.ReconnectExhausted,
             is RoomEvent.LocalNetworkGraceExpired,
@@ -260,6 +287,7 @@ internal val RoomEvent.provenanceRequirement: RoomEventProvenanceRequirement
             is RoomEvent.TransportWatchdogExpired,
             is RoomEvent.TransportWatchdogAlignmentObserved,
             is RoomEvent.HeartbeatTick,
+            is RoomEvent.ClockSyncTickDue,
             is RoomEvent.LocalPlaybackStatusDue,
             is RoomEvent.PlaybackSynchronizationTickDue,
             is RoomEvent.TimelineRefreshDue,

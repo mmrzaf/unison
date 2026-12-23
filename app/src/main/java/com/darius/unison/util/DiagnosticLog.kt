@@ -135,12 +135,6 @@ class DiagnosticLog(
         return context.sessionId
     }
 
-    fun updateRoomRole(role: String) {
-        roomContext.updateAndGet { current ->
-            current?.copy(role = DiagnosticSanitizer.sanitizeAttribute(role))
-        }
-    }
-
     fun endRoom(sessionId: String? = roomContext.get()?.sessionId) {
         roomContext.updateAndGet { current ->
             if (sessionId == null || current?.sessionId == sessionId) null else current
