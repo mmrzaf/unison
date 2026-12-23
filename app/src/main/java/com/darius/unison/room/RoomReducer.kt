@@ -547,23 +547,4 @@ object RoomReducer {
     private const val MAX_FILENAME_LENGTH = 512
     private const val MAX_MIME_LENGTH = 128
     private val TRACK_ID_PATTERN = Regex("[0-9a-f]{64}")
-
-    private fun UserCommand.affectsPlaybackTimeline(snapshot: RoomSnapshot): Boolean =
-        when (this) {
-            is UserCommand.Play,
-            is UserCommand.Pause,
-            is UserCommand.Seek,
-            is UserCommand.SkipNext,
-            is UserCommand.SkipPrevious,
-            is UserCommand.PlayQueueItem -> true
-
-            is UserCommand.QueueRemove -> queueItemId == snapshot.playback.queueItemId
-            is UserCommand.QueueAdd,
-            is UserCommand.QueueMove,
-            is UserCommand.QueueMoveAfterCurrent,
-            is UserCommand.QueueClearPlayed,
-            is UserCommand.QueueClear,
-            is UserCommand.QueueShuffle,
-            is UserCommand.RepeatModeChange -> false
-        }
 }

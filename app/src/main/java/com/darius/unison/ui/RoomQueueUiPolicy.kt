@@ -30,37 +30,22 @@ internal object RoomQueueUiPolicy {
         if (current && readiness == RoomMediaReadiness.READY) {
             return MediaPresentation("", TapAction.PLAY)
         }
-        if (transfer?.state == MemberTrackState.FAILED) {
-            return MediaPresentation("Preparation failed", TapAction.PREPARE)
-        }
-        if (
-            transfer?.state == MemberTrackState.RECEIVING ||
-                transfer?.state == MemberTrackState.VERIFYING ||
-                transfer?.state == MemberTrackState.PREPARING_PLAYER
-        ) {
-            val detail =
-                when (transfer.state) {
-                    MemberTrackState.RECEIVING -> "Syncing · ${(transfer.fraction * 100).toInt()}%"
-                    MemberTrackState.VERIFYING -> "Verifying…"
-                    MemberTrackState.PREPARING_PLAYER -> "Finishing preparation…"
-                }
-            return MediaPresentation(detail, TapAction.NONE)
+        when (transfer?.state) {
+            MemberTrackState.FAILED ->
+                return MediaPresentation("Preparation failed", TapAction.PREPARE)
+            MemberTrackState.RECEIVING ->
+                return MediaPresentation(
+                    "Preparing · ${(transfer.fraction * 100).toInt()}%",
+                    TapAction.NONE,
+                )
+            MemberTrackState.VERIFYING,
+            MemberTrackState.PREPARING_PLAYER ->
+                return MediaPresentation("Almost ready", TapAction.NONE)
+            else -> Unit
         }
         return when (readiness) {
             RoomMediaReadiness.READY -> MediaPresentation("", TapAction.PLAY)
-
-            RoomMediaReadiness.PREPARING -> {
-                val detail =
-                    when (transfer?.state) {
-                        MemberTrackState.RECEIVING ->
-                            "Syncing · ${(transfer.fraction * 100).toInt()}%"
-                        MemberTrackState.VERIFYING,
-                        MemberTrackState.PREPARING_PLAYER -> "Almost ready"
-                        else -> "Preparing…"
-                    }
-                MediaPresentation(detail, TapAction.NONE)
-            }
-
+            RoomMediaReadiness.PREPARING -> MediaPresentation("Preparing…", TapAction.NONE)
             RoomMediaReadiness.NEEDS_PREPARATION ->
                 MediaPresentation("Needs preparation", TapAction.PREPARE)
         }
@@ -73,26 +58,28 @@ internal object RoomQueueUiPolicy {
     ): String {
         if (queueSize <= 0) return "0 songs"
         val blocked = blockedCount.coerceIn(0, queueSize)
-        val syncing =
+        val preparing =
             (readiness.count { it == RoomMediaReadiness.PREPARING } - blocked)
                 .coerceAtLeast(0)
                 .coerceAtMost((queueSize - blocked).coerceAtLeast(0))
         val songCount = "$queueSize ${if (queueSize == 1) "song" else "songs"}"
         return buildList {
                 add(songCount)
-                if (syncing > 0) add("$syncing syncing")
+                if (preparing > 0) add("$preparing preparing")
                 if (blocked > 0) add("$blocked blocked")
             }
             .joinToString(" · ")
     }
 
-    fun showQueueToolbar(queueSize: Int): Boolean = queueSize > 0
+    /** A long queue always shows its search field; a short one hides it behind an icon. */
+    fun queueSearchCollapses(queueSize: Int): Boolean = queueSize < 8
 
     fun showQueueSearchField(
         queueSize: Int,
         query: String,
         searchExpanded: Boolean,
-    ): Boolean = query.isNotBlank() || searchExpanded || queueSize >= 8
+    ): Boolean =
+        queueSize > 0 && (query.isNotBlank() || searchExpanded || !queueSearchCollapses(queueSize))
 
     fun roomPresenceLabel(lifecycle: RoomLifecycleState, memberCount: Int): String =
         when (lifecycle) {

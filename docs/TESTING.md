@@ -47,7 +47,7 @@ without sockets, sleeps, or wall-clock timing.
 Current scenarios:
 
 - create, join, and quiet steady state: after settling, 60 s of virtual time must not produce a
-  single `setQueue`, seek, or speed change;
+  single `setQueue`, seek, pause, or speed change;
 - leaving as a participant removes canonical membership (the leave frame is flushed first);
 - control loss reconnects inside the grace window and restores membership;
 - leaving while a join is in flight never lands the old session;
@@ -56,6 +56,7 @@ Current scenarios:
   bound, a non-retryable failure is not hammered, and a partitioned route suspends and recovers on an
   explicit prepare;
 - natural ends (S10): the canonical successor, the final item, and repeat-one;
+- clocks (S14): phones with unrelated, drifting clocks execute a scheduled play together;
 - interruptions (S11): a transient focus loss rejoins exactly once after the real release while the
   room keeps playing; a permanent one waits for an explicit play;
 - load (S15): a 400 ms-per-call player under a 120-command flood leaves every member connected and
@@ -118,6 +119,7 @@ Android instrumentation also exercises the integration seams that pure policies 
   DataStore, runtime identity, and `RoomStore` stay canonical without changing the peer ID;
 - `ManagedFileStoreAndroidStressTest` repeats interrupted/resume/verified-commit behavior on the real
   Android filesystem;
+- `LibraryPagingAndroidTest` shows every row of the real All Music screen and requires all pages to load;
 - Media3 and Compose tests exercise actual platform/player/UI integration.
 
 These are execution tests, not compile-only fixtures. Normal GitHub CI runs the full instrumented suite

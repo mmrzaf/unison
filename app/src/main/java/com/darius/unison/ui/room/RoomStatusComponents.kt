@@ -2,6 +2,7 @@ package com.darius.unison.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,16 +15,19 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -104,35 +108,23 @@ internal fun PersistentRoomIssueCard(
                 when (action) {
                     RoomPlaybackUiPolicy.IssueAction.RETRY_TRANSPORT,
                     RoomPlaybackUiPolicy.IssueAction.RETRY_PREPARATION ->
-                        TextButton(onClick = { onRetryTransport?.invoke() }) {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(stringResource(R.string.action_try_again))
-                        }
-
+                        IssueActionButton(
+                            label = stringResource(R.string.action_try_again),
+                            icon = Icons.Default.Refresh,
+                            onClick = { onRetryTransport?.invoke() },
+                        )
                     RoomPlaybackUiPolicy.IssueAction.CHOOSE_FILES ->
-                        TextButton(onClick = onChooseFiles) {
-                            Icon(
-                                Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(stringResource(R.string.action_choose_files))
-                        }
-
+                        IssueActionButton(
+                            label = stringResource(R.string.action_choose_files),
+                            icon = Icons.Default.FolderOpen,
+                            onClick = onChooseFiles,
+                        )
                     RoomPlaybackUiPolicy.IssueAction.LEAVE_ROOM ->
-                        TextButton(onClick = { onLeaveRoom?.invoke() }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ExitToApp,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(stringResource(R.string.action_leave_room))
-                        }
-
+                        IssueActionButton(
+                            label = stringResource(R.string.action_leave_room),
+                            icon = Icons.AutoMirrored.Filled.ExitToApp,
+                            onClick = { onLeaveRoom?.invoke() },
+                        )
                     null -> Unit
                 }
             }
@@ -140,5 +132,18 @@ internal fun PersistentRoomIssueCard(
                 Icon(Icons.Default.Close, stringResource(R.string.action_dismiss))
             }
         }
+    }
+}
+
+@Composable
+private fun IssueActionButton(label: String, icon: ImageVector, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        // The card carries the severity color; its action reads as part of the same message.
+        colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current),
+        contentPadding = PaddingValues(end = 12.dp),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Text(label, modifier = Modifier.padding(start = 6.dp))
     }
 }

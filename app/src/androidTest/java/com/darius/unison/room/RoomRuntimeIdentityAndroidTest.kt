@@ -116,8 +116,6 @@ class RoomRuntimeIdentityAndroidTest {
             return true
         }
 
-        override suspend fun setRepeatCurrentItem(enabled: Boolean) = Unit
-
         override suspend fun setPlaybackSpeed(speed: Float) {
             mutableState.value = mutableState.value.copy(playbackSpeed = speed)
         }

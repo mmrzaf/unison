@@ -41,7 +41,18 @@ class PlayerExecutor(
     private val usesLocalCoordinatorClock: () -> Boolean = { false },
     private val clockSyncWaitTimeoutMs: Long = DEFAULT_CLOCK_SYNC_WAIT_TIMEOUT_MS,
 ) {
-    class Ticket internal constructor(val generation: Long, val commandId: String?)
+    class Ticket
+    internal constructor(
+        val generation: Long,
+        val commandId: String?,
+        internal val target: ScheduledTarget? = null,
+    )
+
+    /** The queue item and room time an accepted scheduled transport is waiting to execute. */
+    internal data class ScheduledTarget(
+        val queueItemId: QueueItemId,
+        val executeAtCoordinatorNs: Long,
+    )
 
     enum class ExecutionResult {
         SUCCESS,
@@ -70,6 +81,22 @@ class PlayerExecutor(
 
     val hasPendingTransport: Boolean
         get() = transportPending.value
+
+    /**
+     * True while a scheduled transport for [queueItemId] waits or executes. Repair must leave it
+     * alone: replacing it would supersede the user's own command and flush the decoder again. With
+     * [executeAtCoordinatorNs] only a transport for that exact room time counts, so newer canonical
+     * intent still replaces an older schedule.
+     */
+    fun ownsScheduledTransport(
+        queueItemId: QueueItemId,
+        executeAtCoordinatorNs: Long? = null,
+    ): Boolean {
+        val target = synchronized(stateLock) { pendingTicket?.target } ?: return false
+        return target.queueItemId == queueItemId &&
+            (executeAtCoordinatorNs == null ||
+                target.executeAtCoordinatorNs == executeAtCoordinatorNs)
+    }
 
     /** Suspends until no exact transport owns the player. Returns immediately when none does. */
     suspend fun awaitTransportIdle() {
@@ -326,6 +353,7 @@ class PlayerExecutor(
     private suspend fun beginScheduledTransport(
         scheduleGeneration: Long,
         commandId: String?,
+        target: ScheduledTarget,
     ): Pair<Ticket, String?>? = mutationMutex.withLock {
         synchronized(stateLock) {
             // A schedule can wait behind a player mutation. If a newer schedule or immediate
@@ -333,7 +361,7 @@ class PlayerExecutor(
             // after the newer command.
             if (scheduledGeneration != scheduleGeneration) return@withLock null
             val superseded = pendingTicket?.commandId
-            val ticket = Ticket(++transportGeneration, commandId)
+            val ticket = Ticket(++transportGeneration, commandId, target)
             pendingTicket = ticket
             ticket to superseded
         }
@@ -400,7 +428,12 @@ class PlayerExecutor(
                     }
             }
         previousJob?.cancel()
-        val reservation = beginScheduledTransport(generation, commandId)
+        val reservation =
+            beginScheduledTransport(
+                generation,
+                commandId,
+                ScheduledTarget(queueItemId, executeAtCoordinatorNs),
+            )
         if (reservation == null) {
             commandId?.let {
                 onCommandPhase(it, TransportCommandPhase.SUPERSEDED, "Replaced by a newer action")

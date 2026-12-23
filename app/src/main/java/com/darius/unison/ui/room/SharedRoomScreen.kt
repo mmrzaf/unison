@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.FilledTonalButton
@@ -23,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -86,7 +88,6 @@ internal fun SharedRoomScreen(
         snapshot.queue.firstOrNull { it.queueItemId == id }
     }
     val hasSeekableDuration = (nowPlaying?.track?.durationMs ?: 0L) > 0L
-    val duration = nowPlaying?.track?.durationMs?.coerceAtLeast(1L) ?: 1L
     val transportStatus = room.transportStatus
     val localOutputInhibited =
         room.localPlaybackParticipation == LocalPlaybackParticipation.OUTPUT_INHIBITED
@@ -271,6 +272,13 @@ internal fun SharedRoomScreen(
     var confirmClearQueue by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var queueQuery by rememberSaveable(snapshot.roomId) { mutableStateOf("") }
+    var queueSearchOpen by rememberSaveable(snapshot.roomId) { mutableStateOf(false) }
+    val showQueueSearch =
+        RoomQueueUiPolicy.showQueueSearchField(
+            queueSize = snapshot.queue.size,
+            query = queueQuery,
+            searchExpanded = queueSearchOpen,
+        )
     val queueSearchIndex = remember(snapshot.queue) { QueueSearchIndex(snapshot.queue) }
     val filteredQueue =
         remember(queueSearchIndex, queueQuery) {
@@ -295,14 +303,12 @@ internal fun SharedRoomScreen(
         }
 
     LaunchedEffect(snapshot.queueRevision) { if (drag.draggedIndex != null) drag.reset() }
-    LaunchedEffect(queueQuery) {
-        if (queueQuery.isNotBlank()) {
-            drag.reset()
+    LaunchedEffect(snapshot.queue.isEmpty()) {
+        if (snapshot.queue.isEmpty()) {
+            queueQuery = ""
+            queueSearchOpen = false
             reorderMode = false
         }
-    }
-    LaunchedEffect(snapshot.queue.isEmpty()) {
-        if (snapshot.queue.isEmpty() && queueQuery.isNotEmpty()) queueQuery = ""
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -333,7 +339,7 @@ internal fun SharedRoomScreen(
                 ) {
                     if (nowPlaying != null) {
                         Text(
-                            "NOW PLAYING",
+                            RoomPlaybackUiPolicy.nowPlayingLabel(transportControls),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -347,17 +353,32 @@ internal fun SharedRoomScreen(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                     )
-                    Text(
-                        nowPlaying?.track?.artist?.takeIf(String::isNotBlank)
-                            ?: if (snapshot.queue.isEmpty()) "Add music to start listening together"
-                            else "Choose a song from the queue",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                    transitionPresentation?.let { PlaybackTransitionStatus(it) }
+                    val byline =
+                        when {
+                            nowPlaying != null -> nowPlaying.track.artist.orEmpty()
+                            snapshot.queue.isEmpty() -> "Add music to start listening together"
+                            else -> "Choose a song from the queue"
+                        }
+                    if (byline.isNotBlank()) {
+                        Text(
+                            byline,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    // The pressed button already shows a short transition; a pill for it would push
+                    // the controls away under the finger. A failure with its own card needs no
+                    // pill.
+                    transitionPresentation
+                        ?.takeUnless {
+                            it.kind == RoomPlaybackUiPolicy.TransitionKind.TRANSITIONING ||
+                                it.kind == RoomPlaybackUiPolicy.TransitionKind.FAILED &&
+                                    room.issue != null
+                        }
+                        ?.let { PlaybackTransitionStatus(it) }
                     immediateNext?.let { next ->
                         if (transitionPresentation?.queueItemId != next.queueItemId) {
                             UpNextStatus(
@@ -371,59 +392,65 @@ internal fun SharedRoomScreen(
                         }
                     }
                     if (localOutputInhibited && snapshot.playback.isPlaying) {
-                        Text(
+                        val interruption =
                             when (room.localPlaybackInhibitionReason) {
                                 LocalPlaybackInhibitionReason.BECOMING_NOISY ->
-                                    "Your audio output disconnected · The room kept playing"
+                                    "Your audio output disconnected"
                                 LocalPlaybackInhibitionReason.AUDIO_FOCUS ->
-                                    "Your audio was interrupted · The room kept playing"
+                                    "Your audio was interrupted"
                                 LocalPlaybackInhibitionReason.UNSUITABLE_OUTPUT ->
-                                    "Your audio output is unavailable · The room kept playing"
+                                    "Your audio output is unavailable"
                                 LocalPlaybackInhibitionReason.SYSTEM_POLICY ->
-                                    "Your phone paused audio · The room kept playing"
-                                null -> "Audio is paused on this phone · The room kept playing"
-                            },
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelLarge,
-                            textAlign = TextAlign.Center,
-                        )
+                                    "Your phone paused audio"
+                                null -> "Audio is paused on this phone"
+                            }
+                        val roomState =
+                            if (
+                                transportControls.primaryControl ==
+                                    RoomPlaybackUiPolicy.PrimaryControl.REJOIN
+                            )
+                                "The room is still playing. Tap below to rejoin."
+                            else "The room is still playing."
+                        StatusPill("$interruption. $roomState")
                     }
                     if (nowPlaying != null) {
-                        RoomSeekSlider(
-                            playbackPositionFlow = playbackPositionFlow,
-                            durationMs = duration,
-                            enabled = transportControls.canSeek,
-                            transportStatus = transportStatus,
-                            onSeek = actions.playback.seek,
-                        )
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            TransportControlButton(
-                                active = feedbackAction == TransportAction.PREVIOUS,
-                                enabled = transportControls.canNavigate,
-                                onClick = requestPrevious,
-                                contentDescription = "Previous",
-                            ) {
-                                Icon(Icons.Default.SkipPrevious, null, Modifier.size(32.dp))
-                            }
-                            TransportPrimaryButton(
-                                control = transportControls.primaryControl,
-                                pending =
-                                    feedbackAction == TransportAction.PLAY ||
-                                        feedbackAction == TransportAction.PAUSE,
-                                enabled = transportControls.primaryActionEnabled,
-                                onClick = requestPrimaryControl,
+                        MediaControls {
+                            RoomSeekSlider(
+                                playbackPositionFlow = playbackPositionFlow,
+                                trackDurationMs = nowPlaying.track.durationMs,
+                                enabled = transportControls.canSeek,
+                                transportStatus = transportStatus,
+                                onSeek = actions.playback.seek,
                             )
-                            TransportControlButton(
-                                active = feedbackAction == TransportAction.NEXT,
-                                enabled = transportControls.canNavigate,
-                                onClick = requestNext,
-                                contentDescription = "Next",
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
                             ) {
-                                Icon(Icons.Default.SkipNext, null, Modifier.size(32.dp))
+                                TransportControlButton(
+                                    active = feedbackAction == TransportAction.PREVIOUS,
+                                    enabled = transportControls.canNavigate,
+                                    onClick = requestPrevious,
+                                    contentDescription = "Previous",
+                                ) {
+                                    Icon(Icons.Default.SkipPrevious, null, Modifier.size(32.dp))
+                                }
+                                TransportPrimaryButton(
+                                    control = transportControls.primaryControl,
+                                    pending =
+                                        feedbackAction == TransportAction.PLAY ||
+                                            feedbackAction == TransportAction.PAUSE,
+                                    enabled = transportControls.primaryActionEnabled,
+                                    onClick = requestPrimaryControl,
+                                )
+                                TransportControlButton(
+                                    active = feedbackAction == TransportAction.NEXT,
+                                    enabled = transportControls.canNavigate,
+                                    onClick = requestNext,
+                                    contentDescription = "Next",
+                                ) {
+                                    Icon(Icons.Default.SkipNext, null, Modifier.size(32.dp))
+                                }
                             }
                         }
                     } else if (snapshot.queue.isNotEmpty()) {
@@ -477,7 +504,9 @@ internal fun SharedRoomScreen(
                 SectionHeader(
                     title = "Queue",
                     subtitle =
-                        if (snapshot.queue.isEmpty() || queueQuery.isBlank()) {
+                        if (snapshot.queue.isEmpty()) {
+                            null
+                        } else if (queueQuery.isBlank()) {
                             RoomQueueUiPolicy.queueSummary(
                                 queueSize = snapshot.queue.size,
                                 readiness =
@@ -502,43 +531,76 @@ internal fun SharedRoomScreen(
                         },
                     modifier = Modifier.padding(top = 6.dp),
                     action =
-                        if (snapshot.queue.isNotEmpty()) {
+                        if (snapshot.queue.isEmpty()) {
+                            null
+                        } else {
                             {
-                                IconButton(onClick = ::openAddMusic) {
-                                    Icon(Icons.Default.Add, "Add music")
+                                Row {
+                                    if (reorderMode) {
+                                        TextButton(
+                                            onClick = {
+                                                drag.reset()
+                                                reorderMode = false
+                                            }
+                                        ) {
+                                            Text("Done")
+                                        }
+                                    } else {
+                                        if (
+                                            RoomQueueUiPolicy.queueSearchCollapses(
+                                                snapshot.queue.size
+                                            )
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    queueSearchOpen = !showQueueSearch
+                                                    queueQuery = ""
+                                                }
+                                            ) {
+                                                Icon(Icons.Default.Search, "Search queue")
+                                            }
+                                        }
+                                        IconButton(onClick = ::openAddMusic) {
+                                            Icon(Icons.Default.Add, "Add music")
+                                        }
+                                        QueueOptionsMenu(
+                                            repeatMode = snapshot.repeatMode,
+                                            shuffleAvailable =
+                                                QueueShufflePolicy.canShuffle(
+                                                    snapshot.queue,
+                                                    displayedQueueItemId,
+                                                ),
+                                            canClearPlayed =
+                                                snapshot.queue.indexOfFirst {
+                                                    it.queueItemId == snapshot.playback.queueItemId
+                                                } > 0,
+                                            onReorder = {
+                                                queueQuery = ""
+                                                drag.reset()
+                                                reorderMode = true
+                                            },
+                                            onShuffle = actions.queue.shuffle,
+                                            onRepeat = {
+                                                actions.queue.repeat(snapshot.repeatMode.next())
+                                            },
+                                            onSaveQueue = { saveQueueOpen = true },
+                                            onClearPlayed = actions.queue.clearPlayed,
+                                            onClearQueue = { confirmClearQueue = true },
+                                        )
+                                    }
                                 }
                             }
-                        } else {
-                            null
                         },
                 )
             }
 
-            if (RoomQueueUiPolicy.showQueueToolbar(snapshot.queue.size)) {
-                item(key = "queue-toolbar") {
-                    RoomQueueToolbar(
-                        query = queueQuery,
-                        queueSize = snapshot.queue.size,
-                        repeatMode = snapshot.repeatMode,
-                        queueEnabled = true,
-                        shuffleAvailable =
-                            QueueShufflePolicy.canShuffle(snapshot.queue, displayedQueueItemId),
-                        canSaveQueue = true,
-                        canClearPlayed =
-                            snapshot.queue.indexOfFirst {
-                                it.queueItemId == snapshot.playback.queueItemId
-                            } > 0,
-                        reorderMode = reorderMode,
-                        onQueryChange = { queueQuery = it },
-                        onToggleReorder = {
-                            drag.reset()
-                            reorderMode = !reorderMode
-                        },
-                        onShuffle = actions.queue.shuffle,
-                        onRepeat = { actions.queue.repeat(snapshot.repeatMode.next()) },
-                        onSaveQueue = { saveQueueOpen = true },
-                        onClearPlayed = actions.queue.clearPlayed,
-                        onClearQueue = { confirmClearQueue = true },
+            if (showQueueSearch && !reorderMode) {
+                item(key = "queue-search") {
+                    UnisonSearchField(
+                        value = queueQuery,
+                        onValueChange = { queueQuery = it.take(80) },
+                        placeholder = "Search queue",
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -581,18 +643,7 @@ internal fun SharedRoomScreen(
                                 room.mediaReadiness[item.queueItemId]
                                     ?: RoomMediaReadiness.NEEDS_PREPARATION,
                             blocked = item.queueItemId == blockedQueueItemId,
-                            canReorder = reorderMode,
-                            draggedIndex = drag.draggedIndex,
-                            dragTargetIndex = drag.targetIndex,
-                            dragOffsetPx = if (drag.draggedIndex == index) drag.offsetPx else 0f,
-                            onDragStart = { drag.start(index) },
-                            onDragDelta = drag::update,
-                            onDragCancel = drag::reset,
-                            onDragEnd = {
-                                drag.finish()?.let { target ->
-                                    actions.queue.moveQueueItem(item.queueItemId, target)
-                                }
-                            },
+                            drag = drag.takeIf { reorderMode },
                             onMove = { actions.queue.moveQueueItem(item.queueItemId, it) },
                             playEnabled =
                                 transportControls.canSelectItem &&
@@ -628,14 +679,7 @@ internal fun SharedRoomScreen(
                                 room.mediaReadiness[item.queueItemId]
                                     ?: RoomMediaReadiness.NEEDS_PREPARATION,
                             blocked = item.queueItemId == blockedQueueItemId,
-                            canReorder = false,
-                            draggedIndex = null,
-                            dragTargetIndex = null,
-                            dragOffsetPx = 0f,
-                            onDragStart = {},
-                            onDragDelta = {},
-                            onDragCancel = {},
-                            onDragEnd = {},
+                            drag = null,
                             onMove = { actions.queue.moveQueueItem(item.queueItemId, it) },
                             playEnabled =
                                 transportControls.canSelectItem &&
@@ -720,6 +764,7 @@ internal fun SharedRoomScreen(
             localPeerId = room.localIdentity?.peerId,
             isCoordinator = room.isCoordinator,
             lifecycle = room.lifecycle,
+            hotspot = room.hotspot,
             onDismiss = { showListeners = false },
         )
     }

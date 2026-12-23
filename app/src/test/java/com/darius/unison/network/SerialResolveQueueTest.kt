@@ -62,6 +62,22 @@ class SerialResolveQueueTest {
     }
 
     @Test
+    fun aNewScanResolvesAServiceStillInFlightForTheEndedScan() {
+        val platform = FakePlatform()
+        val queue = queue(platform)
+        queue.enqueue("room")
+
+        queue.clearPending()
+        queue.enqueue("room")
+        queue.enqueue("room")
+        assertEquals(1, queue.pendingCount)
+
+        platform.finish("room")
+        assertEquals(listOf("room", "room"), platform.started)
+        assertEquals(0, platform.concurrentRejections)
+    }
+
+    @Test
     fun duplicateKeysAreIgnoredWhilePendingOrInFlight() {
         val platform = FakePlatform()
         val queue = queue(platform)

@@ -16,7 +16,6 @@ import com.darius.unison.model.TrackId
 import com.darius.unison.model.toUiState
 import com.darius.unison.util.DiagnosticCategory
 import com.darius.unison.util.DiagnosticEvent
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
@@ -24,13 +23,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -163,7 +162,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            container.trackRepository.linkedTrackIds.collect { refreshLinkedSourceStatus() }
+            // Each check asks the provider about every linked song, and a folder import adds
+            // them one by one, so wait for the library to settle.
+            container.trackRepository.linkedTrackIds
+                .distinctUntilChanged()
+                .debounce(LINKED_STATUS_SETTLE_MS)
+                .collectLatest { updateLinkedSourceStatus() }
         }
     }
 
@@ -308,7 +312,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            withBusyOperation {
+            activeOperationCount
+                .withBusyOperation {
                     userResult {
                         removable.forEach { container.trackRepository.deleteTemporary(it) }
                     }
@@ -331,7 +336,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?.mapTo(mutableSetOf()) { it.track.trackId }
                 .orEmpty()
         viewModelScope.launch {
-            withBusyOperation {
+            activeOperationCount
+                .withBusyOperation {
                     userResult { container.trackRepository.clearTemporary(activeTrackIds) }
                 }
                 .onSuccess { removed ->
@@ -398,16 +404,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissQueueSelection() = queueSelection.dismiss()
 
     fun refreshLinkedSourceStatus() {
-        viewModelScope.launch {
-            unavailableLinkedTrackIds.value =
-                userResult { container.trackRepository.validateLinkedSources() }
-                    .getOrDefault(unavailableLinkedTrackIds.value)
-        }
+        viewModelScope.launch { updateLinkedSourceStatus() }
+    }
+
+    private suspend fun updateLinkedSourceStatus() {
+        unavailableLinkedTrackIds.value =
+            userResult { container.trackRepository.validateLinkedSources() }
+                .getOrDefault(unavailableLinkedTrackIds.value)
     }
 
     fun repickLinkedSource(trackId: TrackId, uri: Uri) {
         viewModelScope.launch {
-            withBusyOperation {
+            activeOperationCount
+                .withBusyOperation {
                     userResult { container.trackRepository.repickLinkedSource(trackId, uri) }
                 }
                 .onSuccess {
@@ -423,7 +432,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun copyLinkedToManaged(trackId: TrackId) {
         viewModelScope.launch {
-            withBusyOperation {
+            activeOperationCount
+                .withBusyOperation {
                     userResult { container.trackRepository.copyLinkedToManaged(trackId) }
                 }
                 .onSuccess {
@@ -439,7 +449,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeLinkedTrack(trackId: TrackId) {
         viewModelScope.launch {
-            withBusyOperation { userResult { container.trackRepository.removeTrack(trackId) } }
+            activeOperationCount
+                .withBusyOperation { userResult { container.trackRepository.removeTrack(trackId) } }
                 .onSuccess {
                     message.value = "Removed from library"
                     refreshLinkedSourceStatus()
@@ -450,28 +461,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportPlaylist(playlistId: String, destination: Uri) =
         playlistActions.export(playlistId, destination)
-
-    private suspend fun <T> withBusyOperation(block: suspend () -> T): T {
-        activeOperationCount.update { it + 1 }
-        return try {
-            block()
-        } finally {
-            activeOperationCount.update { (it - 1).coerceAtLeast(0) }
-        }
-    }
-
-    /**
-     * Kotlin's standard runCatching also captures CancellationException. UI operations must let
-     * structured cancellation propagate so Activity/ViewModel teardown never becomes a fake error.
-     */
-    private suspend fun <T> userResult(block: suspend () -> T): Result<T> =
-        try {
-            Result.success(block())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
 
     fun reportPermissionResult(scope: String, granted: Boolean) {
         val attributes =
@@ -504,4 +493,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearRoomError(expected: String) = roomActions.clearRoomError(expected)
 
     fun retryRoomIssue() = roomActions.retryRoomIssue()
+
+    private companion object {
+        const val LINKED_STATUS_SETTLE_MS = 500L
+    }
 }

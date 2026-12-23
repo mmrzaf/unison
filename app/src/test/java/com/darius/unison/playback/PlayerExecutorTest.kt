@@ -707,8 +707,6 @@ class PlayerExecutorTest {
             return seekToItemResult
         }
 
-        override suspend fun setRepeatCurrentItem(enabled: Boolean) = Unit
-
         override suspend fun setPlaybackSpeed(speed: Float) {
             speedCalls++
         }

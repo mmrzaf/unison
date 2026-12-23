@@ -82,7 +82,7 @@ change unless they are inseparable.
 
 ## Protocol and schema changes
 
-The 1.2 release line uses strict Protocol 1 and Room schema 1. Do not increment the protocol merely
+Unison uses strict Protocol 1 and Room schema 1. Do not increment the protocol merely
 because implementation code changed. A new protocol version must correspond to a real incompatible
 wire-semantic improvement, with docs/tests updated in the same change. Database migration support is
 also a deliberate product/release decision, not an incidental Room change.

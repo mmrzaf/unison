@@ -163,8 +163,6 @@ class SimulatedPlayer(private val clock: com.darius.unison.util.MonotonicClock) 
         return true
     }
 
-    override suspend fun setRepeatCurrentItem(enabled: Boolean) = Unit
-
     override suspend fun setPlaybackSpeed(speed: Float) {
         busy()
         speedCalls.incrementAndGet()

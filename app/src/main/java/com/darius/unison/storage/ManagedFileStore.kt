@@ -103,13 +103,6 @@ class ManagedFileStore(filesDir: File) {
         return valid
     }
 
-    /** Explicit deep verification for maintenance or corruption investigation. */
-    suspend fun deepVerify(trackId: TrackId, expectedSize: Long? = null): Boolean =
-        withContext(Dispatchers.IO) {
-            verificationCache.remove(trackId)
-            hasVerified(trackId, expectedSize)
-        }
-
     internal fun fullVerificationCountForTests(): Long = fullVerificationCount.get()
 
     fun acquireLease(trackId: TrackId, reason: ManagedFileLeaseReason): ManagedFileLease =
@@ -500,34 +493,17 @@ class ManagedFileStore(filesDir: File) {
     }
 
     /**
-     * Crash-recovery cleanup for durable delete markers. [protectedTrackIds] are current managed DB
-     * references and therefore cancel an obsolete marker instead of deleting live content.
+     * Crash-recovery cleanup for one durable delete marker. A [protected] track is a current
+     * managed DB reference, so its obsolete marker is cancelled instead of deleting live content.
      */
-    fun cleanupPendingDelete(trackId: TrackId, protected: Boolean): Boolean {
-        val completed =
-            synchronized(commitLock(trackId)) {
-                when {
-                    protected -> pendingDeleteFile(trackId).delete()
-                    isLeasedLocked(trackId) -> false
-                    else -> completePendingDeleteLocked(trackId)
-                }
+    fun cleanupPendingDelete(trackId: TrackId, protected: Boolean): Boolean =
+        synchronized(commitLock(trackId)) {
+            when {
+                protected -> pendingDeleteFile(trackId).delete()
+                isLeasedLocked(trackId) -> false
+                else -> completePendingDeleteLocked(trackId)
             }
-        return completed
-    }
-
-    fun cleanupPendingDeletes(
-        maxFiles: Int = Int.MAX_VALUE,
-        protectedTrackIds: Set<TrackId> = emptySet(),
-    ): Int {
-        require(maxFiles >= 0) { "Cleanup limit must not be negative" }
-        var resolved = 0
-        for (trackId in pendingDeleteTrackIds()) {
-            if (resolved >= maxFiles) break
-            val protected = trackId in protectedTrackIds
-            if (cleanupPendingDelete(trackId, protected)) resolved++
         }
-        return resolved
-    }
 
     fun delete(trackId: TrackId): Boolean {
         if (isLeased(trackId)) return false

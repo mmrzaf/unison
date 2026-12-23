@@ -6,6 +6,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,22 +15,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -43,13 +46,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +75,7 @@ internal fun AllMusicScreen(
     query: String,
     sort: LibrarySort,
     totalCount: Int,
+    visibleCount: Int,
     temporaryTrackIds: Set<TrackId>,
     linkedTrackIds: Set<TrackId>,
     unavailableLinkedTrackIds: Set<TrackId>,
@@ -85,19 +94,11 @@ internal fun AllMusicScreen(
 ) {
     var selected by remember { mutableStateOf(setOf<TrackId>()) }
     var sortOpen by remember { mutableStateOf(false) }
-    var playlistPickerOpen by remember { mutableStateOf(false) }
-    var rowMenuTrack by remember { mutableStateOf<TrackDescriptor?>(null) }
+    var playlistTargets by remember { mutableStateOf(emptyList<TrackId>()) }
+    var rowMenuTrackId by remember { mutableStateOf<TrackId?>(null) }
     var removeConfirmTrack by remember { mutableStateOf<TrackDescriptor?>(null) }
-    var stableTracks by remember { mutableStateOf(tracks.itemSnapshotList.items) }
-    val currentSnapshot = tracks.itemSnapshotList.items
+    val stableTracks = tracks.rememberStableRows()
     val refreshState = tracks.loadState.refresh
-
-    // Keep the last rendered result set while Paging swaps generations. The list never blanks or
-    // flashes during search/database invalidation; it is replaced only when the new generation is
-    // ready.
-    LaunchedEffect(currentSnapshot, refreshState) {
-        if (refreshState !is LoadState.Loading) stableTracks = currentSnapshot
-    }
 
     BackHandler {
         if (selected.isNotEmpty()) {
@@ -117,20 +118,20 @@ internal fun AllMusicScreen(
                 onBack()
             },
         ) {
-            IconButton(onClick = onChooseFiles) { Icon(Icons.Default.AudioFile, "Add audio files") }
+            IconButton(onClick = onChooseFiles) { Icon(Icons.Default.Add, "Add audio files") }
         }
 
         if (selected.isNotEmpty()) {
             SelectionToolbar(
                 selectedCount = selected.size,
-                allSelected = selected.size == totalCount && totalCount > 0,
+                allSelected = selected.size == visibleCount,
                 hasTemporary = selected.any { it in temporaryTrackIds },
                 onClose = { selected = emptySet() },
                 onSelectAll = {
-                    if (selected.size == totalCount) selected = emptySet()
+                    if (selected.size == visibleCount) selected = emptySet()
                     else onSelectAll(query) { selected = it }
                 },
-                onAddToPlaylist = { playlistPickerOpen = true },
+                onAddToPlaylist = { playlistTargets = selected.toList() },
                 onKeep = {
                     onKeepTracks(selected)
                     selected = emptySet()
@@ -211,21 +212,27 @@ internal fun AllMusicScreen(
                         ListItem(
                             modifier =
                                 Modifier.combinedClickable(
-                                    onClick = {
-                                        if (selected.isNotEmpty()) {
+                                        onClick = {
+                                            if (selected.isNotEmpty()) {
+                                                selected =
+                                                    if (isSelected) selected - track.trackId
+                                                    else selected + track.trackId
+                                            } else {
+                                                rowMenuTrackId = track.trackId
+                                            }
+                                        },
+                                        onLongClick = {
                                             selected =
                                                 if (isSelected) selected - track.trackId
                                                 else selected + track.trackId
-                                        } else {
-                                            rowMenuTrack = track
+                                        },
+                                    )
+                                    .semantics {
+                                        if (selected.isNotEmpty()) {
+                                            role = Role.Checkbox
+                                            toggleableState = ToggleableState(isSelected)
                                         }
                                     },
-                                    onLongClick = {
-                                        selected =
-                                            if (isSelected) selected - track.trackId
-                                            else selected + track.trackId
-                                    },
-                                ),
                             headlineContent = {
                                 Text(
                                     track.displayTitle,
@@ -235,19 +242,18 @@ internal fun AllMusicScreen(
                             },
                             supportingContent = {
                                 Text(
-                                    listOfNotNull(
-                                            track.artist?.takeIf(String::isNotBlank),
-                                            formatTrackDuration(track.durationMs),
-                                            if (linkedUnavailable) {
-                                                "Linked · File moved or changed"
-                                            } else if (isLinked) {
-                                                "Linked"
-                                            } else {
-                                                null
-                                            },
-                                        )
-                                        .joinToString(" · "),
-                                    maxLines = 1,
+                                    if (linkedUnavailable) {
+                                        // Alone, or the row cuts off the only part that matters.
+                                        "File moved or changed"
+                                    } else {
+                                        listOfNotNull(
+                                                track.artist?.takeIf(String::isNotBlank),
+                                                formatTrackDuration(track.durationMs),
+                                                "Linked".takeIf { isLinked },
+                                            )
+                                            .joinToString(" · ")
+                                    },
+                                    maxLines = if (linkedUnavailable) 2 else 1,
                                     overflow = TextOverflow.Ellipsis,
                                     color =
                                         if (linkedUnavailable) MaterialTheme.colorScheme.error
@@ -256,22 +262,34 @@ internal fun AllMusicScreen(
                             },
                             leadingContent = {
                                 if (selected.isNotEmpty()) {
-                                    Checkbox(
-                                        checked = isSelected,
-                                        onCheckedChange = { checked ->
-                                            selected =
-                                                if (checked) selected + track.trackId
-                                                else selected - track.trackId
-                                        },
-                                    )
+                                    Checkbox(checked = isSelected, onCheckedChange = null)
                                 } else {
                                     TonalIcon(Icons.Default.MusicNote, null)
                                 }
                             },
                             trailingContent = {
                                 if (selected.isEmpty()) {
-                                    IconButton(onClick = { rowMenuTrack = track }) {
-                                        Icon(Icons.Default.MoreVert, "Song actions")
+                                    Box {
+                                        IconButton(onClick = { rowMenuTrackId = track.trackId }) {
+                                            Icon(Icons.Default.MoreVert, "Song actions")
+                                        }
+                                        TrackMenu(
+                                            expanded = rowMenuTrackId == track.trackId,
+                                            temporary = track.trackId in temporaryTrackIds,
+                                            linked = isLinked,
+                                            unavailable = linkedUnavailable,
+                                            onDismiss = { rowMenuTrackId = null },
+                                            onAddToPlaylist = {
+                                                playlistTargets = listOf(track.trackId)
+                                            },
+                                            onKeep = { onKeepTracks(setOf(track.trackId)) },
+                                            onCopyLinked = { onCopyLinkedTrack(track.trackId) },
+                                            onLocate = { onRepickTrack(track.trackId) },
+                                            onRemoveTemporary = {
+                                                onRemoveTemporaryTracks(setOf(track.trackId))
+                                            },
+                                            onRemove = { removeConfirmTrack = track },
+                                        )
                                     }
                                 }
                             },
@@ -305,110 +323,6 @@ internal fun AllMusicScreen(
         }
     }
 
-    rowMenuTrack?.let { track ->
-        val isLinked = track.trackId in linkedTrackIds
-        val linkedUnavailable = track.trackId in unavailableLinkedTrackIds
-        AlertDialog(
-            onDismissRequest = { rowMenuTrack = null },
-            title = { Text(track.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column {
-                    if (linkedUnavailable) {
-                        ListItem(
-                            headlineContent = { Text("File moved or changed") },
-                            supportingContent = {
-                                Text("Locate the same audio file or remove this song.")
-                            },
-                            leadingContent = { Icon(Icons.Default.ErrorOutline, null) },
-                        )
-                        ListItem(
-                            headlineContent = { Text("Locate file") },
-                            leadingContent = { Icon(Icons.Default.FolderOpen, null) },
-                            modifier =
-                                Modifier.combinedClickable(
-                                    onClick = {
-                                        rowMenuTrack = null
-                                        onRepickTrack(track.trackId)
-                                    },
-                                    onLongClick = {},
-                                ),
-                        )
-                        ListItem(
-                            headlineContent = { Text("Remove from library") },
-                            leadingContent = { Icon(Icons.Default.DeleteOutline, null) },
-                            modifier =
-                                Modifier.combinedClickable(
-                                    onClick = {
-                                        rowMenuTrack = null
-                                        removeConfirmTrack = track
-                                    },
-                                    onLongClick = {},
-                                ),
-                        )
-                    } else {
-                        ListItem(
-                            headlineContent = { Text("Add to playlist") },
-                            leadingContent = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                            modifier =
-                                Modifier.combinedClickable(
-                                    onClick = {
-                                        selected = setOf(track.trackId)
-                                        rowMenuTrack = null
-                                        playlistPickerOpen = true
-                                    },
-                                    onLongClick = {},
-                                ),
-                        )
-                        ListItem(
-                            headlineContent = { Text("Keep on this phone") },
-                            leadingContent = { Icon(Icons.Default.DownloadDone, null) },
-                            modifier =
-                                Modifier.combinedClickable(
-                                    onClick = {
-                                        rowMenuTrack = null
-                                        onKeepTracks(setOf(track.trackId))
-                                    },
-                                    onLongClick = {},
-                                ),
-                        )
-                        if (isLinked) {
-                            ListItem(
-                                headlineContent = { Text("Copy into Unison") },
-                                supportingContent = {
-                                    Text("Keep an app-owned copy of this linked file.")
-                                },
-                                leadingContent = { Icon(Icons.Default.DownloadDone, null) },
-                                modifier =
-                                    Modifier.combinedClickable(
-                                        onClick = {
-                                            rowMenuTrack = null
-                                            onCopyLinkedTrack(track.trackId)
-                                        },
-                                        onLongClick = {},
-                                    ),
-                            )
-                        }
-                        if (track.trackId in temporaryTrackIds) {
-                            ListItem(
-                                headlineContent = { Text("Remove temporary copy") },
-                                leadingContent = { Icon(Icons.Default.DeleteOutline, null) },
-                                modifier =
-                                    Modifier.combinedClickable(
-                                        onClick = {
-                                            rowMenuTrack = null
-                                            onRemoveTemporaryTracks(setOf(track.trackId))
-                                        },
-                                        onLongClick = {},
-                                    ),
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { rowMenuTrack = null }) { Text("Done") } },
-        )
-    }
-
     removeConfirmTrack?.let { track ->
         AlertDialog(
             onDismissRequest = { removeConfirmTrack = null },
@@ -419,7 +333,7 @@ internal fun AllMusicScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         removeConfirmTrack = null
                         onRemoveTrack(track.trackId)
@@ -434,17 +348,58 @@ internal fun AllMusicScreen(
         )
     }
 
-    if (playlistPickerOpen) {
+    if (playlistTargets.isNotEmpty()) {
         PlaylistPickerSheet(
             playlists = playlists,
             title = "Add to playlist",
-            onDismiss = { playlistPickerOpen = false },
+            onDismiss = { playlistTargets = emptyList() },
             onConfirm = { playlistIds, newPlaylistName ->
-                playlistPickerOpen = false
-                onAddTracksToPlaylists(playlistIds, selected.toList(), newPlaylistName)
+                onAddTracksToPlaylists(playlistIds, playlistTargets, newPlaylistName)
+                playlistTargets = emptyList()
                 selected = emptySet()
             },
         )
+    }
+}
+
+@Composable
+private fun TrackMenu(
+    expanded: Boolean,
+    temporary: Boolean,
+    linked: Boolean,
+    unavailable: Boolean,
+    onDismiss: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onKeep: () -> Unit,
+    onCopyLinked: () -> Unit,
+    onLocate: () -> Unit,
+    onRemoveTemporary: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    @Composable
+    fun Action(label: String, icon: ImageVector, action: () -> Unit) {
+        DropdownMenuItem(
+            text = { Text(label) },
+            leadingIcon = { Icon(icon, null) },
+            onClick = {
+                onDismiss()
+                action()
+            },
+        )
+    }
+
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (unavailable) {
+            Action("Locate file", Icons.Default.FolderOpen, onLocate)
+            Action("Remove from library", Icons.Default.DeleteOutline, onRemove)
+        } else {
+            Action("Add to playlist", Icons.AutoMirrored.Filled.PlaylistAdd, onAddToPlaylist)
+            if (temporary) Action("Keep on this phone", Icons.Default.DownloadDone, onKeep)
+            if (linked) Action("Copy into Unison", Icons.Default.ContentCopy, onCopyLinked)
+            if (temporary) {
+                Action("Remove temporary copy", Icons.Default.DeleteOutline, onRemoveTemporary)
+            }
+        }
     }
 }
 
@@ -471,19 +426,29 @@ private fun SelectionToolbar(
                     "$selectedCount selected",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).wrapContentWidth(Alignment.Start),
                 )
                 TextButton(onClick = onSelectAll) {
                     Text(if (allSelected) "Clear all" else "Select all")
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(onClick = onAddToPlaylist, modifier = Modifier.weight(1f)) {
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalButton(
+                    onClick = onAddToPlaylist,
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Playlist")
                 }
-                FilledTonalButton(onClick = onKeep, modifier = Modifier.weight(1f)) {
+                FilledTonalButton(
+                    onClick = onKeep,
+                    enabled = hasTemporary,
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(Icons.Default.DownloadDone, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Keep")
@@ -491,6 +456,7 @@ private fun SelectionToolbar(
                 FilledTonalButton(
                     onClick = onRemoveTemporary,
                     enabled = hasTemporary,
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Default.DeleteOutline, null, Modifier.size(18.dp))

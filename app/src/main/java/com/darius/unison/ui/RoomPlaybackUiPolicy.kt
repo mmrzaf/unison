@@ -42,6 +42,15 @@ internal object RoomPlaybackUiPolicy {
         val navigationPending: Boolean,
     )
 
+    /** The line above the current title. Only a song that is audibly playing here claims to be. */
+    fun nowPlayingLabel(controls: Controls): String =
+        when {
+            controls.displayedPlaying -> "NOW PLAYING"
+            controls.primaryControl == PrimaryControl.PLAY ||
+                controls.primaryControl == PrimaryControl.REJOIN -> "PAUSED"
+            else -> "CURRENT SONG"
+        }
+
     enum class TransitionKind {
         TRANSITIONING,
         WAITING_FOR_CONTENT,

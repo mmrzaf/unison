@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -187,7 +190,7 @@ fun UnisonApp(viewModel: MainViewModel) {
         }
     val startPlaylistExport: (String, String) -> Unit = { id, name ->
         exportPlaylistId = id
-        exportLauncher.launch("${name.safeFileName()}.m3u8")
+        exportLauncher.launch("${name.safeFileName("unison-playlist")}.m3u8")
     }
 
     var pendingNetworkPermissionAction by
@@ -275,8 +278,8 @@ fun UnisonApp(viewModel: MainViewModel) {
     }
 
     if (!ui.settingsLoaded) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Box(contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         }
         return
     }
@@ -352,6 +355,7 @@ fun UnisonApp(viewModel: MainViewModel) {
                         LazyColumn(Modifier.heightIn(max = 320.dp)) {
                             items(ambiguity.candidates, key = { it.trackId.value }) { candidate ->
                                 ListItem(
+                                    colors = sheetRowColors(),
                                     modifier =
                                         Modifier.clickable {
                                             viewModel.choosePendingM3uCandidate(
@@ -367,7 +371,7 @@ fun UnisonApp(viewModel: MainViewModel) {
                                                     candidate.album?.takeIf(String::isNotBlank),
                                                     formatTrackDuration(candidate.durationMs),
                                                 )
-                                                .joinToString(" • "),
+                                                .joinToString(" · "),
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -412,6 +416,16 @@ fun UnisonApp(viewModel: MainViewModel) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            // Below the content, so a long import never covers Back, Settings or the room menu.
+            if (ui.busy) {
+                OperationBanner(
+                    progress = ui.importProgress,
+                    onCancel = ui.importProgress?.let { { viewModel.cancelImport() } },
+                    windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+                )
+            }
+        },
         contentWindowInsets = WindowInsets.safeDrawing,
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -449,6 +463,10 @@ fun UnisonApp(viewModel: MainViewModel) {
                                     },
                                     onAddTracksToPlaylists = viewModel::addTracksToPlaylists,
                                     onSelectAll = viewModel::loadTrackIds,
+                                    onChooseFiles = {
+                                        importToRoom = false
+                                        filesLauncher.launch(arrayOf("audio/*"))
+                                    },
                                     onExport = {
                                         startPlaylistExport(playlist.playlistId, playlist.name)
                                     },
@@ -464,6 +482,7 @@ fun UnisonApp(viewModel: MainViewModel) {
                             query = ui.libraryQuery,
                             sort = ui.librarySort,
                             totalCount = ui.libraryTotalCount,
+                            visibleCount = ui.libraryVisibleCount,
                             temporaryTrackIds = ui.temporaryTrackIds,
                             linkedTrackIds = ui.linkedTrackIds,
                             unavailableLinkedTrackIds = ui.unavailableLinkedTrackIds,
@@ -619,14 +638,6 @@ fun UnisonApp(viewModel: MainViewModel) {
                                     ),
                             )
                         },
-                )
-            }
-
-            if (ui.busy) {
-                OperationBanner(
-                    progress = ui.importProgress,
-                    onCancel = ui.importProgress?.let { { viewModel.cancelImport() } },
-                    modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
         }

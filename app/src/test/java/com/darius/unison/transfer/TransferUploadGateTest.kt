@@ -2,92 +2,59 @@ package com.darius.unison.transfer
 
 import com.darius.unison.model.PeerId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TransferUploadGateTest {
     @Test
-    fun differentPeersCanUseIndependentGlobalSlots() = runTest {
+    fun differentPeersUploadTogetherUpToTheTotalCapacity() = runTest {
         val gate = TransferUploadGate(maxConcurrentUploads = 2)
         val release = CompletableDeferred<Unit>()
-        val firstEntered = CompletableDeferred<Unit>()
-        val secondEntered = CompletableDeferred<Unit>()
-
-        val first = async {
-            gate.withPermit(PeerId("peer-a")) {
-                firstEntered.complete(Unit)
-                release.await()
+        val uploads =
+            listOf("peer-a", "peer-b").map { peer ->
+                async { gate.tryWithPermit(PeerId(peer)) { release.await() } }
             }
-        }
-        val second = async {
-            gate.withPermit(PeerId("peer-b")) {
-                secondEntered.complete(Unit)
-                release.await()
-            }
-        }
+        runCurrent()
 
-        firstEntered.await()
-        secondEntered.await()
+        assertFalse(
+            "a third peer exceeds the total",
+            gate.tryWithPermit(PeerId("peer-c")) { error("must not run") },
+        )
+
         release.complete(Unit)
-        first.await()
-        second.await()
-        assertEquals(0, gate.trackedPeerCount)
+        assertEquals(listOf(true, true), uploads.awaitAll())
     }
 
     @Test
-    fun defensiveTryAdmissionRejectsBusyPairWithoutWaiting() = runTest {
-        val gate = TransferUploadGate(maxConcurrentUploads = 3, maxConcurrentPerDestination = 1)
+    fun aBusyDestinationIsRejectedWithoutWaiting() = runTest {
+        val gate = TransferUploadGate(maxConcurrentUploads = 2)
         val release = CompletableDeferred<Unit>()
-        val firstEntered = CompletableDeferred<Unit>()
-        val first = async {
-            gate.withPermit(PeerId("peer-a")) {
-                firstEntered.complete(Unit)
-                release.await()
-            }
-        }
-        firstEntered.await()
+        val first = async { gate.tryWithPermit(PeerId("peer-a")) { release.await() } }
+        runCurrent()
 
-        var duplicateRan = false
-        val admitted = gate.tryWithPermit(PeerId("peer-a")) { duplicateRan = true }
+        assertFalse(gate.tryWithPermit(PeerId("peer-a")) { error("must not run") })
 
-        assertFalse(admitted)
-        assertFalse(duplicateRan)
         release.complete(Unit)
-        first.await()
-        assertEquals(0, gate.trackedPeerCount)
+        assertTrue(first.await())
     }
 
     @Test
-    fun duplicateRequestsForOnePeerAreSerializedAndEntriesAreReleased() = runTest {
-        val gate = TransferUploadGate(maxConcurrentUploads = 3)
-        val releaseFirst = CompletableDeferred<Unit>()
-        val firstEntered = CompletableDeferred<Unit>()
-        var secondEntered = false
+    fun aFailedUploadReturnsItsCapacity() = runTest {
+        val gate = TransferUploadGate(maxConcurrentUploads = 1)
 
-        val first = async {
-            gate.withPermit(PeerId("peer-a")) {
-                firstEntered.complete(Unit)
-                releaseFirst.await()
-            }
-        }
-        val second = async {
-            gate.withPermit(PeerId("peer-a")) { secondEntered = true }
+        val failure = runCatching {
+            gate.tryWithPermit(PeerId("peer-a")) { error("socket closed") }
         }
 
-        firstEntered.await()
-        repeat(10) { yield() }
-        assertFalse(secondEntered)
-        assertEquals(1, gate.trackedPeerCount)
-
-        releaseFirst.complete(Unit)
-        first.await()
-        second.await()
-        assertTrue(secondEntered)
-        assertEquals(0, gate.trackedPeerCount)
+        assertEquals("socket closed", failure.exceptionOrNull()?.message)
+        assertTrue(gate.tryWithPermit(PeerId("peer-b")) {})
     }
 }

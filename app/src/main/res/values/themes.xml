@@ -3,8 +3,9 @@
     <style name="Theme.Unison" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">#FAF8FF</item>
-        <item name="android:statusBarColor">#FAF8FF</item>
+        <item name="android:windowBackground">#F9F9FF</item>
+        <item name="android:navigationBarColor">#F9F9FF</item>
+        <item name="android:statusBarColor">#F9F9FF</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

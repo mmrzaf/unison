@@ -31,6 +31,25 @@ import org.junit.Test
 
 class RoomPlaybackUiPolicyTest {
     @Test
+    fun theLabelNeverClaimsAnUnpreparedSongIsPlaying() {
+        fun label(isPlaying: Boolean, readiness: RoomMediaReadiness) =
+            RoomPlaybackUiPolicy.nowPlayingLabel(
+                RoomPlaybackUiPolicy.controls(
+                    hasCurrentItem = true,
+                    hasSeekableDuration = true,
+                    canonicalIsPlaying = isPlaying,
+                    currentReadiness = readiness,
+                    status = null,
+                )
+            )
+
+        assertEquals("NOW PLAYING", label(isPlaying = true, RoomMediaReadiness.READY))
+        assertEquals("PAUSED", label(isPlaying = false, RoomMediaReadiness.READY))
+        assertEquals("CURRENT SONG", label(isPlaying = false, RoomMediaReadiness.PREPARING))
+        assertEquals("CURRENT SONG", label(isPlaying = false, RoomMediaReadiness.NEEDS_PREPARATION))
+    }
+
+    @Test
     fun navigationRemainsReversibleWhileNavigationCommandIsActive() {
         val controls =
             RoomPlaybackUiPolicy.controls(

@@ -27,16 +27,7 @@ object TransportTargetPolicy {
         preparedQueueItemIds: Set<QueueItemId> = emptySet(),
     ): Resolution {
         return when (command) {
-            is UserCommand.SkipNext ->
-                resolveRelative(
-                    command = command,
-                    snapshot = snapshot,
-                    delta = 1,
-                    baseId = snapshot.playback.queueItemId,
-                    emptyOrBoundaryMessage = "Already at the end of the queue",
-                    preparedQueueItemIds = preparedQueueItemIds,
-                    waitForPreparation = true,
-                )
+            is UserCommand.SkipNext -> resolveNext(command, snapshot, preparedQueueItemIds)
 
             is UserCommand.SkipPrevious -> {
                 if (
@@ -96,60 +87,46 @@ object TransportTargetPolicy {
                 command = UserCommand.Seek(command.commandId, command.requestedBy, 0L)
             )
         }
-        return targetResolution(command, snapshot, target.queueItemId, preparedQueueItemIds)
+        if (snapshot.requiresPreparation(target.queueItemId, preparedQueueItemIds)) {
+            return Resolution(rejection = "Prepare this song before playing it")
+        }
+        return playTarget(command, snapshot, target.queueItemId)
     }
 
-    private fun resolveRelative(
-        command: UserCommand,
+    private fun resolveNext(
+        command: UserCommand.SkipNext,
         snapshot: RoomSnapshot,
-        delta: Int,
-        baseId: QueueItemId?,
-        emptyOrBoundaryMessage: String,
         preparedQueueItemIds: Set<QueueItemId>,
-        waitForPreparation: Boolean = false,
     ): Resolution {
         if (snapshot.queue.isEmpty()) return Resolution(rejection = "The queue is empty")
-        val baseIndex = snapshot.queue.indexOfFirst { it.queueItemId == baseId }
-        val targetIndex = (baseIndex + delta).coerceAtLeast(0)
+        val currentIndex =
+            snapshot.queue.indexOfFirst { it.queueItemId == snapshot.playback.queueItemId }
         val target =
-            snapshot.queue.getOrNull(targetIndex)
-                ?: return Resolution(rejection = emptyOrBoundaryMessage)
-        return targetResolution(
-            command,
-            snapshot,
-            target.queueItemId,
-            preparedQueueItemIds,
-            waitForPreparation,
-        )
+            snapshot.queue.getOrNull(currentIndex + 1)
+                ?: return Resolution(rejection = "Already at the end of the queue")
+        if (snapshot.requiresPreparation(target.queueItemId, preparedQueueItemIds)) {
+            return Resolution(
+                waitForPreparationQueueItemId = target.queueItemId,
+                resumeWhenReady = snapshot.playback.isPlaying,
+            )
+        }
+        return playTarget(command, snapshot, target.queueItemId)
     }
 
-    private fun targetResolution(
+    private fun playTarget(
         command: UserCommand,
         snapshot: RoomSnapshot,
         queueItemId: QueueItemId,
-        preparedQueueItemIds: Set<QueueItemId>,
-        waitForPreparation: Boolean = false,
     ): Resolution =
-        if (snapshot.requiresPreparation(queueItemId, preparedQueueItemIds)) {
-            if (waitForPreparation) {
-                Resolution(
-                    waitForPreparationQueueItemId = queueItemId,
-                    resumeWhenReady = snapshot.playback.isPlaying,
+        Resolution(
+            command =
+                UserCommand.PlayQueueItem(
+                    commandId = command.commandId,
+                    requestedBy = command.requestedBy,
+                    queueItemId = queueItemId,
+                    resumePlayback = snapshot.playback.isPlaying,
                 )
-            } else {
-                Resolution(rejection = "Prepare this song before playing it")
-            }
-        } else {
-            Resolution(
-                command =
-                    UserCommand.PlayQueueItem(
-                        commandId = command.commandId,
-                        requestedBy = command.requestedBy,
-                        queueItemId = queueItemId,
-                        resumePlayback = snapshot.playback.isPlaying,
-                    )
-            )
-        }
+        )
 
     private fun RoomSnapshot.requiresPreparation(
         queueItemId: QueueItemId,

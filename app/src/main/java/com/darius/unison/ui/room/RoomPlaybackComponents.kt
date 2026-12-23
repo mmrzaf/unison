@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -32,11 +34,11 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -45,19 +47,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darius.unison.model.MemberTrackState
 import com.darius.unison.model.RoomMediaReadiness
@@ -71,8 +76,16 @@ import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 internal fun PlaybackTransitionStatus(transition: RoomPlaybackUiPolicy.TransitionPresentation) {
-    val progress = transition.progressFraction
-    val failed = transition.kind == RoomPlaybackUiPolicy.TransitionKind.FAILED
+    StatusPill(
+        text =
+            transition.progressFraction?.let { "${transition.message} · ${(it * 100).toInt()}%" }
+                ?: transition.message,
+        failed = transition.kind == RoomPlaybackUiPolicy.TransitionKind.FAILED,
+    )
+}
+
+@Composable
+internal fun StatusPill(text: String, failed: Boolean = false) {
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
         color =
@@ -83,21 +96,12 @@ internal fun PlaybackTransitionStatus(transition: RoomPlaybackUiPolicy.Transitio
             else MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
         Text(
-            buildString {
-                append(transition.message)
-                if (progress != null) append(" · ${(progress * 100).toInt()}%")
-            },
+            text,
             style = MaterialTheme.typography.labelLarge,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-        )
-    }
-    if (progress != null) {
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
         )
     }
 }
@@ -109,17 +113,16 @@ internal fun UpNextStatus(
     readiness: RoomMediaReadiness,
     blocked: Boolean = false,
 ) {
-    val suffix =
-        when {
-            blocked -> " · Transfer blocked"
-            transfer?.state == MemberTrackState.RECEIVING -> " · Preparing"
-            transfer?.state == MemberTrackState.VERIFYING ||
-                transfer?.state == MemberTrackState.PREPARING_PLAYER -> " · Almost ready"
-            transfer?.state == MemberTrackState.FAILED -> " · Needs attention"
-            readiness == RoomMediaReadiness.NEEDS_PREPARATION -> " · Not ready"
-            readiness == RoomMediaReadiness.PREPARING -> " · Preparing"
-            else -> ""
-        }
+    // The same words as the song's own queue row.
+    val detail =
+        RoomQueueUiPolicy.mediaPresentation(
+                readiness = readiness,
+                transfer = transfer,
+                current = false,
+                playing = false,
+                blocked = blocked,
+            )
+            .detail
     val failed = blocked || transfer?.state == MemberTrackState.FAILED
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -143,25 +146,34 @@ internal fun UpNextStatus(
                     else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "${track.displayTitle}$suffix",
+                listOf(track.displayTitle, detail).filter(String::isNotBlank).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).wrapContentWidth(Alignment.Start),
             )
         }
     }
 }
 
+/**
+ * Transport buttons and the timeline keep their left-to-right order in every language, as media
+ * controls do across Android.
+ */
+@Composable
+internal fun MediaControls(content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)
+
 @Composable
 internal fun RoomSeekSlider(
     playbackPositionFlow: StateFlow<Long>,
-    durationMs: Long,
+    trackDurationMs: Long,
     enabled: Boolean,
     transportStatus: TransportCommandStatus?,
     onSeek: (Long) -> Unit,
 ) {
+    val durationMs = trackDurationMs.coerceAtLeast(1L)
     val playbackPositionMs by playbackPositionFlow.collectAsStateWithLifecycle()
     var dragPreview by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
@@ -203,18 +215,26 @@ internal fun RoomSeekSlider(
 
     val updateFromX: (Float, Float) -> Unit = { x, width ->
         if (width > 0f) {
-            dragPreview =
-                ((x / width).coerceIn(0f, 1f) * durationMs).coerceIn(0f, durationMs.toFloat())
+            dragPreview = (x / width).coerceIn(0f, 1f) * durationMs
         }
+    }
+    val submitSeek: (Long) -> Unit = { requested ->
+        submittedPositionMs = requested
+        onSeek(requested)
     }
     val gestures =
         if (enabled) {
-            Modifier.pointerInput(durationMs) {
+            Modifier.semantics {
+                    contentDescription = "Playback position"
+                    setProgress { requested ->
+                        submitSeek(requested.toLong().coerceIn(0, durationMs))
+                        true
+                    }
+                }
+                .pointerInput(durationMs) {
                     detectTapGestures { offset ->
                         updateFromX(offset.x, size.width.toFloat())
-                        val requested = dragPreview.toLong()
-                        submittedPositionMs = requested
-                        onSeek(requested)
+                        submitSeek(dragPreview.toLong())
                     }
                 }
                 .pointerInput(durationMs) {
@@ -230,9 +250,7 @@ internal fun RoomSeekSlider(
                         onDragCancel = { dragging = false },
                         onDragEnd = {
                             dragging = false
-                            val requested = dragPreview.toLong()
-                            submittedPositionMs = requested
-                            onSeek(requested)
+                            submitSeek(dragPreview.toLong())
                         },
                     )
                 }
@@ -272,7 +290,7 @@ internal fun RoomSeekSlider(
                 style = MaterialTheme.typography.labelSmall,
             )
             Text(
-                if (enabled) formatDuration(durationMs) else "—:—",
+                formatTrackDuration(trackDurationMs),
                 style = MaterialTheme.typography.labelSmall,
             )
         }
@@ -412,14 +430,8 @@ internal fun QueueRow(
     transfer: TransferProgress? = null,
     readiness: RoomMediaReadiness = RoomMediaReadiness.NEEDS_PREPARATION,
     blocked: Boolean = false,
-    canReorder: Boolean,
-    draggedIndex: Int?,
-    dragTargetIndex: Int?,
-    dragOffsetPx: Float,
-    onDragStart: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragCancel: () -> Unit,
-    onDragEnd: () -> Unit,
+    /** Present while the queue is being reordered. */
+    drag: DragReorderState?,
     onMove: (Int) -> Unit,
     playEnabled: Boolean = true,
     onPlay: () -> Unit,
@@ -442,38 +454,21 @@ internal fun QueueRow(
             RoomQueueUiPolicy.TapAction.PREPARE -> "Prepare song"
             RoomQueueUiPolicy.TapAction.NONE -> null
         }
-    val dragged = draggedIndex
-    val target = dragTargetIndex
-    val dragActive = dragged != null && target != null
-    val estimatedRowHeightPx = if (dragActive) with(LocalDensity.current) { 58.dp.toPx() } else 0f
-    val displacedOffsetPx =
-        if (dragged == null || target == null || dragged == index) {
-            0f
-        } else {
-            when {
-                dragged < target && index in (dragged + 1)..target -> -estimatedRowHeightPx
-                dragged > target && index in target until dragged -> estimatedRowHeightPx
-                else -> 0f
-            }
-        }
-    val dragModifier =
-        if (dragActive && (dragged == index || displacedOffsetPx != 0f)) {
-            Modifier.zIndex(if (dragged == index) 1f else 0f).graphicsLayer {
-                translationY = if (dragged == index) dragOffsetPx else displacedOffsetPx
-                shadowElevation = if (dragged == index && dragOffsetPx != 0f) 8.dp.toPx() else 0f
-            }
-        } else {
-            Modifier
-        }
+    val canReorder = drag != null
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 58.dp)
+            .dragReorderItem(drag, index, MaterialTheme.shapes.medium)
+            .clip(MaterialTheme.shapes.medium)
             .background(
-                if (current) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
-                else androidx.compose.ui.graphics.Color.Transparent,
+                when {
+                    // Opaque while dragged, so the rows underneath do not show through.
+                    drag?.draggedIndex == index -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    current -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
+                    else -> Color.Transparent
+                },
                 MaterialTheme.shapes.medium,
             )
-            .then(dragModifier)
             .semantics {
                 customActions = buildList {
                     if (canReorder && index > 0)
@@ -512,7 +507,7 @@ internal fun QueueRow(
                 }
             }
             .clickable(
-                enabled = draggedIndex == null && playEnabled && primaryActionLabel != null,
+                enabled = drag?.draggedIndex == null && playEnabled && primaryActionLabel != null,
                 onClickLabel = primaryActionLabel,
                 onClick = onPlay,
             )
@@ -524,14 +519,14 @@ internal fun QueueRow(
                 pending -> PendingActionIndicator(size = 12.dp)
                 playing ->
                     Icon(
-                        Icons.Default.Pause,
+                        Icons.Default.GraphicEq,
                         "Playing",
                         Modifier.size(19.dp),
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 current ->
                     Icon(
-                        Icons.Default.PlayArrow,
+                        Icons.Default.Pause,
                         "Paused",
                         Modifier.size(19.dp),
                         tint = MaterialTheme.colorScheme.primary,
@@ -555,10 +550,8 @@ internal fun QueueRow(
             val readinessDetail = mediaPresentation.detail
             val detail =
                 remember(track.artist, readinessDetail) {
-                    listOfNotNull(
-                            track.artist?.takeIf(String::isNotBlank),
-                            readinessDetail,
-                        )
+                    listOfNotNull(track.artist, readinessDetail)
+                        .filter(String::isNotBlank)
                         .joinToString(" · ")
                 }
             if (detail.isNotEmpty()) {
@@ -577,15 +570,7 @@ internal fun QueueRow(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (canReorder) {
-            DragHandleIcon(
-                size = 48.dp,
-                onDragStart = onDragStart,
-                onDragDelta = onDragDelta,
-                onDragCancel = onDragCancel,
-                onDragEnd = onDragEnd,
-            )
-        }
+        if (drag != null) DragHandleIcon(drag, index, onMove)
         Box {
             IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Default.MoreVert, "Queue actions", Modifier.size(20.dp))

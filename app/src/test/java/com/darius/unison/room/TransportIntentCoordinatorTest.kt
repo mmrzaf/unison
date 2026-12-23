@@ -7,16 +7,21 @@ import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TransportIntentCoordinatorTest {
     @Test
     fun latestPlayPauseIntentWinsWithSingleOwner() = runBlocking {
@@ -100,6 +105,28 @@ class TransportIntentCoordinatorTest {
         } finally {
             fixture.close()
         }
+    }
+
+    @Test
+    fun aCommandArrivingExactlyAtTheDebounceDeadlineIsNeverLost() = runTest {
+        val accepted = mutableListOf<String>()
+        val coordinator =
+            TransportIntentCoordinator(
+                scope = backgroundScope,
+                nowMs = { testScheduler.currentTime },
+                playPauseDebounceMs = 10L,
+                onAccepted = { accepted += it.commandId },
+                onSuperseded = {},
+            )
+        launch {
+            delay(10L)
+            coordinator.submit(AppCommand.SkipNext("next"), CompletableDeferred())
+        }
+        launch { coordinator.submit(AppCommand.Play("play"), CompletableDeferred()) }
+
+        advanceTimeBy(1_000L)
+
+        assertEquals(listOf("play", "next"), accepted)
     }
 
     @Test

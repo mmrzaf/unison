@@ -1,6 +1,5 @@
 package com.darius.unison.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,12 +9,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +94,7 @@ internal fun MusicDestinationSheet(
             )
 
             ListItem(
+                colors = sheetRowColors(),
                 headlineContent = {
                     Text(if (pending.isM3u) "Keep playlist in library" else "Keep in my library")
                 },
@@ -106,7 +107,8 @@ internal fun MusicDestinationSheet(
                         } else if (playlistRequiresLibrary) {
                             "Playlist songs are kept in your library automatically."
                         } else {
-                            "Keep these songs on this phone after the room ends."
+                            if (roomActive) "Keep these songs on this phone after the room ends."
+                            else "Keep these songs on this phone."
                         }
                     )
                 },
@@ -124,6 +126,7 @@ internal fun MusicDestinationSheet(
 
             if (roomActive) {
                 ListItem(
+                    colors = sheetRowColors(),
                     headlineContent = { Text("Add to room queue") },
                     supportingContent = {
                         Text("Make these songs available to everyone in the room.")
@@ -139,9 +142,9 @@ internal fun MusicDestinationSheet(
                 if (addToRoom) {
                     Text(
                         if (pending.isFolder) {
-                            "After import, choose All, First N, or Random N songs for the room."
+                            "After the import you choose how many songs join the room."
                         } else {
-                            "If this is larger than the open queue space, choose a subset next."
+                            "If they do not all fit in the queue, you choose which ones to add."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -330,12 +333,14 @@ private fun PlaylistPickerContent(
 @Composable
 private fun PlaylistChoiceRow(playlist: PlaylistSummary, checked: Boolean, onToggle: () -> Unit) {
     ListItem(
+        colors = sheetRowColors(),
         headlineContent = { Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text("${playlist.trackCount} ${if (playlist.trackCount == 1) "song" else "songs"}")
         },
-        leadingContent = { Checkbox(checked = checked, onCheckedChange = { onToggle() }) },
-        modifier = Modifier.clickable(onClick = onToggle),
+        leadingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+        modifier =
+            Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = { onToggle() }),
     )
 }
 
@@ -347,18 +352,14 @@ internal fun TrackPickerSheet(
     query: String,
     onQueryChange: (String) -> Unit,
     onSelectAll: (String, (Set<TrackId>) -> Unit) -> Unit,
+    onChooseFiles: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (List<TrackId>) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selected by remember { mutableStateOf(setOf<TrackId>()) }
-    var stableTracks by remember { mutableStateOf(tracks.itemSnapshotList.items) }
-    val snapshot = tracks.itemSnapshotList.items
+    val stableTracks = tracks.rememberStableRows()
     val refreshState = tracks.loadState.refresh
-
-    LaunchedEffect(snapshot, refreshState) {
-        if (refreshState !is LoadState.Loading) stableTracks = snapshot
-    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -373,7 +374,7 @@ internal fun TrackPickerSheet(
                 Text(
                     "${selected.size} selected",
                     style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).wrapContentWidth(Alignment.Start),
                 )
                 TextButton(
                     onClick = {
@@ -409,23 +410,29 @@ internal fun TrackPickerSheet(
                             FilledTonalButton(onClick = tracks::retry) { Text("Try again") }
                         }
                     stableTracks.isEmpty() ->
-                        Column(
-                            Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Icon(Icons.Default.LibraryMusic, null)
-                            Text(
-                                if (query.isBlank()) "No music in your library"
-                                else "No songs match this search",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            if (query.isBlank()) {
+                                EmptyState(
+                                    title = "No music yet",
+                                    text = "Add audio files to build your Unison library.",
+                                    icon = Icons.Default.LibraryMusic,
+                                    actionLabel = "Add audio files",
+                                    onAction = onChooseFiles,
+                                )
+                            } else {
+                                EmptyState(
+                                    title = "No songs found",
+                                    text = "Try a different title, artist, or album.",
+                                    icon = Icons.Default.SearchOff,
+                                )
+                            }
                         }
                     else ->
                         LazyColumn(Modifier.fillMaxSize()) {
                             items(stableTracks, key = { it.trackId.value }) { track ->
                                 val checked = track.trackId in selected
                                 ListItem(
+                                    colors = sheetRowColors(),
                                     headlineContent = {
                                         Text(
                                             track.displayTitle,
@@ -439,15 +446,10 @@ internal fun TrackPickerSheet(
                                         }
                                     },
                                     leadingContent = {
-                                        Checkbox(
-                                            checked = checked,
-                                            onCheckedChange = {
-                                                selected = selected.toggle(track.trackId)
-                                            },
-                                        )
+                                        Checkbox(checked = checked, onCheckedChange = null)
                                     },
                                     modifier =
-                                        Modifier.clickable {
+                                        Modifier.toggleable(checked, role = Role.Checkbox) {
                                             selected = selected.toggle(track.trackId)
                                         },
                                 )

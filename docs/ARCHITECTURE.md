@@ -210,7 +210,10 @@ operations that `RoomMediaSessionPlayer` can translate into canonical room comma
 `COMMAND_SEEK_TO_MEDIA_ITEM` remains unadvertised until arbitrary queue-index navigation has explicit
 canonical semantics.
 
-Clock synchronization and drift correction are local. Long scheduled waits periodically re-evaluate
+Clock synchronization and drift correction are local. Clock probes are stamped on the connection
+reader, before the envelope queues for the room actor, so a busy actor is never measured as network
+delay. A playback reference never replaces a scheduled command that already owns the same
+transition. Long scheduled waits periodically re-evaluate
 the coordinator→local mapping, so clock reacquisition cannot leave a stale sleep target several
 seconds in the future.
 

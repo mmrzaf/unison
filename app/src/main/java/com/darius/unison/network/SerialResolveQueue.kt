@@ -22,12 +22,18 @@ internal class SerialResolveQueue<T>(
     private val lock = Any()
     private val pending = ArrayDeque<T>()
     private var inFlightKey: String? = null
+    /** The scan that asked for the in-flight resolution ended, so nobody will use its result. */
+    private var inFlightAbandoned = false
 
-    /** Queues [item] unless the same key is already pending or in flight, or the queue is full. */
+    /**
+     * Queues [item] unless the same key is already pending or being resolved for the current scan,
+     * or the queue is full.
+     */
     fun enqueue(item: T) {
         val key = keyOf(item)
         synchronized(lock) {
-            if (key == inFlightKey || pending.any { keyOf(it) == key }) return
+            if (key == inFlightKey && !inFlightAbandoned) return
+            if (pending.any { keyOf(it) == key }) return
             if (pending.size >= maxPending) return
             pending.addLast(item)
         }
@@ -39,9 +45,15 @@ internal class SerialResolveQueue<T>(
         synchronized(lock) { pending.removeAll { keyOf(it) == key } }
     }
 
-    /** Drops every pending resolution. The in-flight one, if any, still owns the slot. */
+    /**
+     * Ends the current scan's interest. The in-flight resolution still owns the slot, but its
+     * service may be queued again: the next scan needs its own result.
+     */
     fun clearPending() {
-        synchronized(lock) { pending.clear() }
+        synchronized(lock) {
+            pending.clear()
+            inFlightAbandoned = inFlightKey != null
+        }
     }
 
     internal val pendingCount: Int
@@ -59,7 +71,10 @@ internal class SerialResolveQueue<T>(
         val completed = AtomicBoolean(false)
         start(next) {
             if (completed.compareAndSet(false, true)) {
-                synchronized(lock) { inFlightKey = null }
+                synchronized(lock) {
+                    inFlightKey = null
+                    inFlightAbandoned = false
+                }
                 startNextIfIdle()
             }
         }

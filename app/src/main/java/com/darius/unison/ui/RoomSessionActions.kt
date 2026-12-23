@@ -13,7 +13,6 @@ import com.darius.unison.model.transportAction
 import com.darius.unison.playback.UnisonRoomService
 import com.darius.unison.room.RoomReducer
 import com.darius.unison.util.DiagnosticCategory
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -210,15 +209,6 @@ internal class RoomSessionActions(
             }
         }
     }
-
-    private suspend fun <T> userResult(block: suspend () -> T): Result<T> =
-        try {
-            Result.success(block())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
 }
 
 internal fun AppCommand.feedbackMessage(): String? =

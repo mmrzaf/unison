@@ -1,6 +1,5 @@
 package com.darius.unison.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.DropdownMenu
@@ -74,46 +72,46 @@ internal fun SharedCompactPlayer(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TransportControlButton(
-                active = pendingAction == TransportAction.PREVIOUS,
-                enabled = navigationEnabled,
-                onClick = onPrevious,
-                contentDescription = "Previous",
-            ) {
-                Icon(Icons.Default.SkipPrevious, null)
-            }
-            TransportPrimaryButton(
-                control = primaryControl,
-                pending =
-                    pendingAction == TransportAction.PLAY || pendingAction == TransportAction.PAUSE,
-                onClick = onPrimary,
-                enabled = primaryEnabled,
-                compact = true,
-            )
-            TransportControlButton(
-                active = pendingAction == TransportAction.NEXT,
-                enabled = navigationEnabled,
-                onClick = onNext,
-                contentDescription = "Next",
-            ) {
-                Icon(Icons.Default.SkipNext, null)
+            MediaControls {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TransportControlButton(
+                        active = pendingAction == TransportAction.PREVIOUS,
+                        enabled = navigationEnabled,
+                        onClick = onPrevious,
+                        contentDescription = "Previous",
+                    ) {
+                        Icon(Icons.Default.SkipPrevious, null)
+                    }
+                    TransportPrimaryButton(
+                        control = primaryControl,
+                        pending =
+                            pendingAction == TransportAction.PLAY ||
+                                pendingAction == TransportAction.PAUSE,
+                        onClick = onPrimary,
+                        enabled = primaryEnabled,
+                        compact = true,
+                    )
+                    TransportControlButton(
+                        active = pendingAction == TransportAction.NEXT,
+                        enabled = navigationEnabled,
+                        onClick = onNext,
+                        contentDescription = "Next",
+                    ) {
+                        Icon(Icons.Default.SkipNext, null)
+                    }
+                }
             }
         }
     }
 }
 
+/** Everything that acts on the whole queue. */
 @Composable
-internal fun RoomQueueToolbar(
-    query: String,
-    queueSize: Int,
+internal fun QueueOptionsMenu(
     repeatMode: RepeatMode,
-    queueEnabled: Boolean,
     shuffleAvailable: Boolean,
-    canSaveQueue: Boolean,
     canClearPlayed: Boolean,
-    reorderMode: Boolean,
-    onQueryChange: (String) -> Unit,
-    onToggleReorder: () -> Unit,
+    onReorder: () -> Unit,
     onShuffle: () -> Unit,
     onRepeat: () -> Unit,
     onSaveQueue: () -> Unit,
@@ -121,95 +119,65 @@ internal fun RoomQueueToolbar(
     onClearQueue: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    var searchExpanded by remember { mutableStateOf(query.isNotBlank()) }
-    val showSearch =
-        RoomQueueUiPolicy.showQueueSearchField(
-            queueSize = queueSize,
-            query = query,
-            searchExpanded = searchExpanded,
-        )
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        if (showSearch) {
-            UnisonSearchField(
-                value = query,
-                onValueChange = { onQueryChange(it.take(80)) },
-                placeholder = "Search queue",
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-            IconButton(onClick = { searchExpanded = true }) {
-                Icon(Icons.Default.Search, "Search queue")
-            }
+    Box {
+        IconButton(onClick = { menuOpen = true }) {
+            Icon(Icons.Default.MoreVert, "Queue options")
         }
-        Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Default.MoreVert, "Queue options")
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("Shuffle upcoming songs") },
-                    enabled = shuffleAvailable,
-                    onClick = {
-                        menuOpen = false
-                        onShuffle()
-                    },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            when (repeatMode) {
-                                RepeatMode.OFF -> "Repeat: Off"
-                                RepeatMode.ALL -> "Repeat: Queue"
-                                RepeatMode.ONE -> "Repeat: One song"
-                            }
-                        )
-                    },
-                    enabled = queueEnabled,
-                    onClick = {
-                        menuOpen = false
-                        onRepeat()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (reorderMode) "Done reordering" else "Reorder queue") },
-                    enabled = queueEnabled,
-                    onClick = {
-                        menuOpen = false
-                        onToggleReorder()
-                    },
-                )
-                HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text("Save queue as playlist") },
-                    enabled = canSaveQueue,
-                    onClick = {
-                        menuOpen = false
-                        onSaveQueue()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Clear played songs") },
-                    enabled = canClearPlayed,
-                    onClick = {
-                        menuOpen = false
-                        onClearPlayed()
-                    },
-                )
-                HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text("Clear queue", color = MaterialTheme.colorScheme.error) },
-                    enabled = queueEnabled,
-                    onClick = {
-                        menuOpen = false
-                        onClearQueue()
-                    },
-                )
-            }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Shuffle upcoming songs") },
+                enabled = shuffleAvailable,
+                onClick = {
+                    menuOpen = false
+                    onShuffle()
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        when (repeatMode) {
+                            RepeatMode.OFF -> "Repeat: Off"
+                            RepeatMode.ALL -> "Repeat: Queue"
+                            RepeatMode.ONE -> "Repeat: One song"
+                        }
+                    )
+                },
+                onClick = {
+                    menuOpen = false
+                    onRepeat()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Reorder queue") },
+                onClick = {
+                    menuOpen = false
+                    onReorder()
+                },
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Save queue as playlist") },
+                onClick = {
+                    menuOpen = false
+                    onSaveQueue()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Clear played songs") },
+                enabled = canClearPlayed,
+                onClick = {
+                    menuOpen = false
+                    onClearPlayed()
+                },
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Clear queue", color = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    menuOpen = false
+                    onClearQueue()
+                },
+            )
         }
     }
 }

@@ -15,9 +15,10 @@ internal class PeerRegistry<C> {
     val announcedTrackIds = mutableSetOf<TrackId>()
     val pendingTransferAssignments = mutableMapOf<String, ProtocolBody.TrackSourceAssigned>()
 
-    fun markAvailable(peerId: PeerId, trackId: TrackId) {
-        availability.getOrPut(trackId) { mutableSetOf() }.add(peerId)
+    /** Returns true when the peer was not already known to hold the track. */
+    fun markAvailable(peerId: PeerId, trackId: TrackId): Boolean {
         waitingForSource[trackId]?.remove(peerId)
+        return availability.getOrPut(trackId) { mutableSetOf() }.add(peerId)
     }
 
     fun markNeeded(peerId: PeerId, trackId: TrackId) {

@@ -219,9 +219,6 @@ interface TrackDao {
     suspend fun markPlayed(trackId: String, timestamp: Long)
 
     @Query("DELETE FROM tracks WHERE trackId = :trackId") suspend fun delete(trackId: String)
-
-    @Query("DELETE FROM tracks WHERE trackId IN (:trackIds)")
-    suspend fun deleteMany(trackIds: List<String>)
 }
 
 @Dao
@@ -281,9 +278,6 @@ interface TrackSourceDao {
     @Query("SELECT trackId FROM track_sources WHERE retentionPolicy = 'TEMPORARY_24_HOURS'")
     fun observeTemporaryTrackIds(): Flow<List<String>>
 
-    @Query("SELECT * FROM track_sources WHERE retentionPolicy = 'TEMPORARY_24_HOURS'")
-    suspend fun temporarySources(): List<TrackSourceEntity>
-
     @Query(
         "SELECT DISTINCT trackId FROM track_sources " +
             "WHERE retentionPolicy = 'TEMPORARY_24_HOURS' AND trackId > :afterTrackId " +
@@ -292,21 +286,9 @@ interface TrackSourceDao {
     suspend fun temporaryTrackIdsAfter(afterTrackId: String, limit: Int): List<String>
 
     @Query(
-        "DELETE FROM track_sources WHERE retentionPolicy = 'TEMPORARY_24_HOURS' " +
-            "AND trackId IN (:trackIds)"
-    )
-    suspend fun deleteTemporaryForTracks(trackIds: List<String>)
-
-    @Query("SELECT DISTINCT trackId FROM track_sources WHERE trackId IN (:trackIds)")
-    suspend fun remainingTrackIds(trackIds: List<String>): List<String>
-
-    @Query(
         "SELECT * FROM track_sources WHERE sourceId > :afterSourceId ORDER BY sourceId LIMIT :limit"
     )
     suspend fun sourcesAfter(afterSourceId: String, limit: Int): List<TrackSourceEntity>
-
-    @Query("SELECT DISTINCT trackId FROM track_sources")
-    suspend fun referencedTrackIds(): List<String>
 
     @Query(
         """
@@ -341,11 +323,6 @@ interface TrackSourceDao {
     fun observeTemporaryBytes(): Flow<Long>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(source: TrackSourceEntity)
-
-    @Query(
-        "UPDATE track_sources SET retentionPolicy = :policy, expiresAt = :expiresAt WHERE sourceId = :sourceId"
-    )
-    suspend fun updateRetention(sourceId: String, policy: String, expiresAt: Long?)
 
     @Query(
         """

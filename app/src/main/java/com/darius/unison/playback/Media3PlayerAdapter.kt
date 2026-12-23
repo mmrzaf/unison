@@ -89,7 +89,6 @@ class Media3PlayerAdapter(
         get() = localOutputState.automaticRejoinAllowed
 
     private var lastPlaybackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE
-    private var lastNaturalTransitionNs = Long.MIN_VALUE
     private val expectedPlayIntentChanges = ExpectedPlayerIntentTracker()
     @Volatile private var outputRoute = AudioOutputRoute.UNKNOWN
 
@@ -140,8 +139,7 @@ class Media3PlayerAdapter(
                             exoPlayer.currentMediaItem
                                 ?.mediaId
                                 ?.takeIf(String::isNotBlank)
-                                ?.let(::QueueItemId) ?: observedQueueItemId,
-                        observedAtNs = nowNs,
+                                ?.let(::QueueItemId) ?: observedQueueItemId
                     )
                 }
 
@@ -271,7 +269,6 @@ class Media3PlayerAdapter(
                 ) {
                     recordNaturalBoundary(
                         endedQueueItemId = endedId,
-                        observedAtNs = SystemClock.elapsedRealtimeNanos(),
                         previousState = previousState,
                     )
                 }
@@ -731,30 +728,7 @@ class Media3PlayerAdapter(
     }
 
     override suspend fun pause(cause: PlaybackPauseCause) = onMain {
-        val nowNs = SystemClock.elapsedRealtimeNanos()
-        if (
-            !PlaybackPausePolicy.shouldApply(
-                cause = cause,
-                playWhenReady = exoPlayer.playWhenReady,
-                lastNaturalTransitionNs = lastNaturalTransitionNs,
-                nowNs = nowNs,
-            )
-        ) {
-            log.debug(
-                TAG,
-                DiagnosticCategory.PLAYBACK,
-                "playback.pause.reconciliation_skipped",
-                attributes =
-                    mapOf(
-                        "playback.pause_cause" to cause.name,
-                        "queue.item_id" to exoPlayer.currentMediaItem?.mediaId?.take(12),
-                        "playback.ms_since_auto_transition" to
-                            ((nowNs - lastNaturalTransitionNs).coerceAtLeast(0L) / 1_000_000L),
-                    ),
-            )
-            publish()
-            return@onMain
-        }
+        if (!exoPlayer.playWhenReady) return@onMain
         log.info(
             TAG,
             DiagnosticCategory.PLAYBACK,
@@ -832,11 +806,6 @@ class Media3PlayerAdapter(
             return@onMain
         }
         exoPlayer.setPlaybackSpeed(speed)
-        publish()
-    }
-
-    override suspend fun setRepeatCurrentItem(enabled: Boolean) = onMain {
-        exoPlayer.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         publish()
     }
 
@@ -967,7 +936,6 @@ class Media3PlayerAdapter(
 
     private fun recordNaturalBoundary(
         endedQueueItemId: QueueItemId?,
-        observedAtNs: Long,
         previousState: PlayerState = _state.value,
     ) {
         val endedId = endedQueueItemId ?: return
@@ -992,7 +960,6 @@ class Media3PlayerAdapter(
         boundaryEndedDurationMs = endedDurationMs
         boundaryEndedPositionMs =
             maxOf(publishedPositionMs, playerPositionMs, endedDurationMs).coerceAtLeast(0L)
-        lastNaturalTransitionNs = observedAtNs
         log.info(
             TAG,
             DiagnosticCategory.PLAYBACK,

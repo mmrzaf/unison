@@ -1,6 +1,5 @@
 package com.darius.unison.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,8 +8,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AudioFile
@@ -45,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,9 +85,7 @@ internal fun RoomAddMusicSheet(
     var selectedPlaylistIds by remember { mutableStateOf(setOf<String>()) }
     var selectedTracks by remember { mutableStateOf(setOf<TrackId>()) }
     var actionsOpen by remember { mutableStateOf(false) }
-    var stableTracks by remember { mutableStateOf(pickerTracks.itemSnapshotList.items) }
-
-    val currentSnapshot = pickerTracks.itemSnapshotList.items
+    val stableTracks = pickerTracks.rememberStableRows()
     val refreshState = pickerTracks.loadState.refresh
     val playlistOptions =
         remember(playlists, playlistQuery, libraryTotalCount) {
@@ -109,11 +109,6 @@ internal fun RoomAddMusicSheet(
     val selectedSourceCount = selectedPlaylistIds.size + if (allMusicSelected) 1 else 0
     val hasSelection = selectedSourceCount > 0 || selectedTracks.isNotEmpty()
 
-    // Paging may briefly expose an empty replacement generation. Keep the old rows until the
-    // replacement is ready so the picker never flashes blank while searching or importing.
-    LaunchedEffect(currentSnapshot, refreshState) {
-        if (refreshState !is LoadState.Loading) stableTracks = currentSnapshot
-    }
     LaunchedEffect(playlists) {
         val availableIds = playlists.mapTo(hashSetOf()) { it.playlistId }
         selectedPlaylistIds = selectedPlaylistIds.filterTo(linkedSetOf()) { it in availableIds }
@@ -199,6 +194,19 @@ internal fun RoomAddMusicSheet(
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close") }
             }
 
+            if (libraryTotalCount == 0 && playlists.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    EmptyState(
+                        title = "No music yet",
+                        text = "Add audio files from this phone to play them in the room.",
+                        icon = Icons.Default.LibraryMusic,
+                        actionLabel = "Choose audio files",
+                        onAction = onChooseFiles,
+                    )
+                }
+                return@Column
+            }
+
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -260,6 +268,7 @@ internal fun RoomAddMusicSheet(
                                 when (option) {
                                     is QueuePlaylistOption.AllMusic -> {
                                         ListItem(
+                                            colors = sheetRowColors(),
                                             headlineContent = { Text("All Music") },
                                             supportingContent = {
                                                 Text(
@@ -269,19 +278,22 @@ internal fun RoomAddMusicSheet(
                                             leadingContent = {
                                                 Checkbox(
                                                     checked = allMusicSelected,
-                                                    onCheckedChange = ::selectAllMusic,
+                                                    onCheckedChange = null,
                                                 )
                                             },
                                             modifier =
-                                                Modifier.clickable {
-                                                    selectAllMusic(!allMusicSelected)
-                                                },
+                                                Modifier.toggleable(
+                                                    allMusicSelected,
+                                                    role = Role.Checkbox,
+                                                    onValueChange = ::selectAllMusic,
+                                                ),
                                         )
                                     }
                                     is QueuePlaylistOption.Saved -> {
                                         val playlist = option.summary
                                         val selected = playlist.playlistId in selectedPlaylistIds
                                         ListItem(
+                                            colors = sheetRowColors(),
                                             headlineContent = {
                                                 Text(
                                                     playlist.name,
@@ -295,22 +307,14 @@ internal fun RoomAddMusicSheet(
                                                 )
                                             },
                                             leadingContent = {
-                                                Checkbox(
-                                                    checked = selected,
-                                                    onCheckedChange = { checked ->
-                                                        toggleSavedPlaylist(
-                                                            playlist.playlistId,
-                                                            checked,
-                                                        )
-                                                    },
-                                                )
+                                                Checkbox(checked = selected, onCheckedChange = null)
                                             },
                                             modifier =
-                                                Modifier.clickable {
-                                                    toggleSavedPlaylist(
-                                                        playlist.playlistId,
-                                                        !selected,
-                                                    )
+                                                Modifier.toggleable(
+                                                    selected,
+                                                    role = Role.Checkbox,
+                                                ) {
+                                                    toggleSavedPlaylist(playlist.playlistId, it)
                                                 },
                                         )
                                     }
@@ -377,6 +381,7 @@ internal fun RoomAddMusicSheet(
                                     ->
                                     val selected = track.trackId in selectedTracks
                                     ListItem(
+                                        colors = sheetRowColors(),
                                         headlineContent = {
                                             Text(
                                                 track.displayTitle,
@@ -394,22 +399,17 @@ internal fun RoomAddMusicSheet(
                                                                 track.trackId in linkedTrackIds
                                                             },
                                                     )
-                                                    .joinToString(" • "),
+                                                    .joinToString(" · "),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         },
                                         leadingContent = {
-                                            Checkbox(
-                                                checked = selected,
-                                                onCheckedChange = { checked ->
-                                                    toggleTrack(track.trackId, checked)
-                                                },
-                                            )
+                                            Checkbox(checked = selected, onCheckedChange = null)
                                         },
                                         modifier =
-                                            Modifier.clickable {
-                                                toggleTrack(track.trackId, !selected)
+                                            Modifier.toggleable(selected, role = Role.Checkbox) {
+                                                toggleTrack(track.trackId, it)
                                             },
                                     )
                                 }
@@ -498,7 +498,7 @@ private fun SelectionHeader(
             color =
                 if (selectedCount == 0) MaterialTheme.colorScheme.onSurfaceVariant
                 else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).wrapContentWidth(Alignment.Start),
         )
         if (selectedCount > 0) TextButton(onClick = onClear) { Text("Clear") }
         TextButton(onClick = onSelectAll, enabled = enabled) { Text(selectAllLabel) }

@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -124,7 +123,7 @@ internal fun RoomLogsDialog(
         Surface(
             modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.9f),
             shape = MaterialTheme.shapes.extraLarge,
-            tonalElevation = 6.dp,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -228,6 +227,7 @@ internal fun RoomLogsDialog(
                                 onClick = {
                                     actionsOpen = false
                                     onClear()
+                                    categoryFilter = null
                                     copied = false
                                 },
                             )
@@ -302,9 +302,13 @@ internal fun RoomLogsDialog(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("No matching room logs", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Room diagnostics appear here live while this room is active.",
+                            if (events.isEmpty()) "Nothing logged yet" else "No matching logs",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (events.isEmpty()) "Entries appear here while the room is active."
+                            else "Try another search or filter.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -376,7 +380,7 @@ private fun RoomLogRow(event: DiagnosticEvent) {
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
 
-    Card(modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
+    Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),

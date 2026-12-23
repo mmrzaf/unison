@@ -19,10 +19,6 @@ class TransferCancellationRegistry {
     val activeCount: Int
         get() = jobs.values.count { !it.isCompleted }
 
-    /** Resource count is exposed separately for shutdown diagnostics. */
-    val activeResourceCount: Int
-        get() = sockets.size
-
     /**
      * Serializes complete download lifecycles for the same track as a defensive file-store guard.
      */

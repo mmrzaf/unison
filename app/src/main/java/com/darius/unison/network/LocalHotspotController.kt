@@ -53,7 +53,10 @@ class LocalHotspotController(
                                                     Build.VERSION.SDK_INT >=
                                                         Build.VERSION_CODES.TIRAMISU
                                                 ) {
-                                                    config.wifiSsid?.toString()
+                                                    // WifiSsid quotes a readable network name.
+                                                    config.wifiSsid
+                                                        ?.toString()
+                                                        ?.removeSurrounding("\"")
                                                 } else {
                                                     @Suppress("DEPRECATION") config.ssid
                                                 } ?: "Unison",

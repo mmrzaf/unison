@@ -2,6 +2,7 @@ package com.darius.unison.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -37,11 +38,12 @@ internal fun QueueSelectionSheet(
     val count = countText.toIntOrNull()
     val countValid =
         mode == QueueSelectionMode.ALL || (count != null && count in 1..pending.maxSelectable)
+    val fitsQueue = pending.totalCount <= pending.availableSlots
     val modeLabel: (QueueSelectionMode) -> String = { option ->
         when (option) {
-            QueueSelectionMode.ALL -> "All"
-            QueueSelectionMode.FIRST_N -> "First N"
-            QueueSelectionMode.RANDOM_N -> "Random N"
+            QueueSelectionMode.ALL -> if (fitsQueue) "All" else "As many as fit"
+            QueueSelectionMode.FIRST_N -> "From the start"
+            QueueSelectionMode.RANDOM_N -> "Random"
         }
     }
 
@@ -52,14 +54,14 @@ internal fun QueueSelectionSheet(
         ) {
             SheetHeader(
                 title = pending.title,
-                subtitle = "Choose how much of this source to add to the room queue.",
+                subtitle = "Choose how many songs to add to the room queue.",
                 onClose = onDismiss,
             )
             Text(
                 "${pending.totalCount} ${if (pending.totalCount == 1) "song" else "songs"} available · " +
-                    "${pending.availableSlots} open ${if (pending.availableSlots == 1) "slot" else "slots"}"
+                    "room for ${pending.availableSlots} in the queue"
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QueueSelectionMode.entries.forEach { option ->
                     FilterChip(
                         selected = mode == option,
@@ -76,7 +78,7 @@ internal fun QueueSelectionSheet(
             if (mode != QueueSelectionMode.ALL) {
                 OutlinedTextField(
                     value = countText,
-                    onValueChange = { value -> countText = value.filter { it.isDigit() }.take(4) },
+                    onValueChange = { value -> countText = value.asciiDigits(4) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Number of songs") },
                     supportingText = { Text("Choose 1 to ${pending.maxSelectable}") },
@@ -93,7 +95,7 @@ internal fun QueueSelectionSheet(
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                     color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else if (pending.totalCount > pending.availableSlots) {
+            } else if (!fitsQueue) {
                 Text(
                     "Only the first ${pending.availableSlots} songs fit in the remaining queue space.",
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
@@ -114,7 +116,8 @@ internal fun QueueSelectionSheet(
                 ) {
                     Text(
                         when (mode) {
-                            QueueSelectionMode.ALL -> "Add all"
+                            QueueSelectionMode.ALL ->
+                                if (fitsQueue) "Add all" else "Add first ${pending.maxSelectable}"
                             QueueSelectionMode.FIRST_N -> "Add first ${count ?: ""}".trim()
                             QueueSelectionMode.RANDOM_N -> "Add random ${count ?: ""}".trim()
                         }
