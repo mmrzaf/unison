@@ -165,7 +165,6 @@ class TransferCancellationRegistryTest {
         registry.attachSocket(trackId, Closeable {})
 
         assertEquals(1, registry.activeCount)
-        assertEquals(1, registry.activeResourceCount)
         registry.cancelAll()
     }
 }

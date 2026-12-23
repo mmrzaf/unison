@@ -209,9 +209,6 @@ internal class TransferCoordinator(
             .toList()
     }
 
-    fun nextDemand(destinationPeerId: PeerId): TransferDemand? =
-        pendingDemands(destinationPeerId).firstOrNull()
-
     fun chooseSource(
         demand: TransferDemand,
         availableSources: Set<PeerId>,

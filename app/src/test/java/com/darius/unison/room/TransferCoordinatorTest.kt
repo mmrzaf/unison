@@ -23,7 +23,7 @@ class TransferCoordinatorTest {
         coordinator.upsert(background)
         coordinator.upsert(urgent)
 
-        assertEquals(urgent.trackId, coordinator.nextDemand(destination)?.trackId)
+        assertEquals(urgent.trackId, coordinator.pendingDemands(destination).first().trackId)
     }
 
     @Test
