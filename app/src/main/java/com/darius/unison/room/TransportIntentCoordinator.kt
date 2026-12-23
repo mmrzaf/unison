@@ -6,10 +6,13 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 
 /**
  * Single-owner transport intent ingress.
@@ -94,6 +97,7 @@ class TransportIntentCoordinator(
         input.trySend(Message.Invalidate(invalidatedThrough))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun runLoop() {
         val pending = mutableMapOf<Lane, Pending>()
         while (true) {
@@ -110,7 +114,12 @@ class TransportIntentCoordinator(
                 if (waitMs == 0L) {
                     null
                 } else {
-                    withTimeoutOrNull(waitMs) { input.receiveCatching() }
+                    // Unlike a timeout around receive, select cannot drop a message that arrives
+                    // exactly at the deadline.
+                    select<ChannelResult<Message>?> {
+                        input.onReceiveCatching { it }
+                        onTimeout(waitMs) { null }
+                    }
                 }
             if (received == null) {
                 dispatchOldestReady(pending)
