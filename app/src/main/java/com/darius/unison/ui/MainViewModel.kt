@@ -162,8 +162,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            // Each check asks the provider about every linked song, and a folder import adds them one
-            // by one, so wait for the library to settle.
+            // Each check asks the provider about every linked song. A folder import adds songs one by
+            // one, so wait for the library to settle.
             container.trackRepository.linkedTrackIds
                 .distinctUntilChanged()
                 .debounce(LINKED_STATUS_SETTLE_MS)
