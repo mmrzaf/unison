@@ -2,8 +2,11 @@ package com.darius.unison.ui
 
 import android.content.Intent
 import android.os.SystemClock
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingSource
@@ -19,7 +22,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Scrolling the real All Music screen must reach every song, not just the first loaded page. */
+/**
+ * Rows on the real All Music screen must load the pages around them, not just show the first one.
+ *
+ * The screen gets a viewport tall enough for the whole library, so this needs no scrolling and no
+ * input that a system window on top could swallow.
+ */
 @RunWith(AndroidJUnit4::class)
 class LibraryPagingAndroidTest {
     private val library =
@@ -35,7 +43,7 @@ class LibraryPagingAndroidTest {
     private val loadedThrough = AtomicInteger()
 
     @Test
-    fun scrollingLoadsTheWholeLibrary() {
+    fun rowsOnScreenLoadTheWholeLibrary() {
         val pager = Pager(PagingConfig(pageSize = 60, initialLoadSize = 120)) { LibrarySource() }
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         // ActivityScenario recognises its activity by the launch intent, which MainActivity clears.
@@ -47,54 +55,40 @@ class LibraryPagingAndroidTest {
         try {
             instrumentation.runOnMainSync {
                 activity.setContent {
-                    AllMusicScreen(
-                        tracks = pager.flow.collectAsLazyPagingItems(),
-                        query = "",
-                        sort = LibrarySort.TITLE,
-                        totalCount = TRACK_COUNT,
-                        visibleCount = TRACK_COUNT,
-                        temporaryTrackIds = emptySet(),
-                        linkedTrackIds = emptySet(),
-                        unavailableLinkedTrackIds = emptySet(),
-                        playlists = emptyList(),
-                        onQueryChange = {},
-                        onSortChange = {},
-                        onChooseFiles = {},
-                        onAddTracksToPlaylists = { _, _, _ -> },
-                        onKeepTracks = {},
-                        onRemoveTemporaryTracks = {},
-                        onRepickTrack = {},
-                        onCopyLinkedTrack = {},
-                        onRemoveTrack = {},
-                        onSelectAll = { _, _ -> },
-                        onBack = {},
-                    )
+                    Box(Modifier.requiredHeight(VIEWPORT_HEIGHT)) {
+                        AllMusicScreen(
+                            tracks = pager.flow.collectAsLazyPagingItems(),
+                            query = "",
+                            sort = LibrarySort.TITLE,
+                            totalCount = TRACK_COUNT,
+                            visibleCount = TRACK_COUNT,
+                            temporaryTrackIds = emptySet(),
+                            linkedTrackIds = emptySet(),
+                            unavailableLinkedTrackIds = emptySet(),
+                            playlists = emptyList(),
+                            onQueryChange = {},
+                            onSortChange = {},
+                            onChooseFiles = {},
+                            onAddTracksToPlaylists = { _, _, _ -> },
+                            onKeepTracks = {},
+                            onRemoveTemporaryTracks = {},
+                            onRepickTrack = {},
+                            onCopyLinkedTrack = {},
+                            onRemoveTrack = {},
+                            onSelectAll = { _, _ -> },
+                            onBack = {},
+                        )
+                    }
                 }
             }
-            val deadline = SystemClock.uptimeMillis() + SCROLL_TIMEOUT_MS
+            val deadline = SystemClock.uptimeMillis() + LOAD_TIMEOUT_MS
             while (loadedThrough.get() < TRACK_COUNT && SystemClock.uptimeMillis() < deadline) {
-                scrollForward()
+                SystemClock.sleep(POLL_MS)
             }
             assertEquals(TRACK_COUNT, loadedThrough.get())
         } finally {
             instrumentation.runOnMainSync(activity::finish)
         }
-    }
-
-    private fun scrollForward() {
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        automation.rootInActiveWindow
-            ?.firstScrollable()
-            ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-        SystemClock.sleep(SCROLL_SETTLE_MS)
-    }
-
-    private fun AccessibilityNodeInfo.firstScrollable(): AccessibilityNodeInfo? {
-        if (isScrollable) return this
-        for (index in 0 until childCount) getChild(index)?.firstScrollable()?.let {
-            return it
-        }
-        return null
     }
 
     private inner class LibrarySource : PagingSource<Int, TrackDescriptor>() {
@@ -114,7 +108,8 @@ class LibraryPagingAndroidTest {
 
     private companion object {
         const val TRACK_COUNT = 400
-        const val SCROLL_TIMEOUT_MS = 60_000L
-        const val SCROLL_SETTLE_MS = 100L
+        const val LOAD_TIMEOUT_MS = 60_000L
+        const val POLL_MS = 100L
+        val VIEWPORT_HEIGHT = 40_000.dp
     }
 }

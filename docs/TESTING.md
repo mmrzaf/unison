@@ -119,7 +119,7 @@ Android instrumentation also exercises the integration seams that pure policies 
   DataStore, runtime identity, and `RoomStore` stay canonical without changing the peer ID;
 - `ManagedFileStoreAndroidStressTest` repeats interrupted/resume/verified-commit behavior on the real
   Android filesystem;
-- `LibraryPagingAndroidTest` scrolls the real All Music screen and requires every page to load;
+- `LibraryPagingAndroidTest` shows every row of the real All Music screen and requires all pages to load;
 - Media3 and Compose tests exercise actual platform/player/UI integration.
 
 These are execution tests, not compile-only fixtures. Normal GitHub CI runs the full instrumented suite
