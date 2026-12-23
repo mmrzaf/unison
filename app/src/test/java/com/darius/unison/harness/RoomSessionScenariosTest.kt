@@ -203,6 +203,22 @@ class RoomSessionScenariosTest {
         }
     }
 
+    /** The idle service stops a moment after a search ends; its results are still on screen. */
+    @Test
+    fun aFinishedSearchOutlivesTheIdleService() = runTest {
+        withRoom(temporaryFolder, guestCount = 1, joined = false) { _, host, guests ->
+            val guest = guests.single()
+            guest.runtime.submit(AppCommand.StartDiscovery).await()
+            settle(10_000)
+
+            guest.runtime.closeAndJoin()
+
+            val state = guest.store.structure.value
+            assertEquals(listOf(host.roomId()), state.discoveredRooms.map { it.roomId })
+            assertTrue("the search still counts as finished", state.discoveryCompleted)
+        }
+    }
+
     private suspend fun joinRoomNoWait(guest: SimDevice, host: SimDevice) {
         guest.runtime
             .submit(

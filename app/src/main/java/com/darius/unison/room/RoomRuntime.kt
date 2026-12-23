@@ -5792,6 +5792,8 @@ class RoomRuntime(
             roomStore.structure.value.takeIf {
                 it.lifecycle == RoomLifecycleState.FAILED && it.issue != null
             }
+        // The same goes for a finished search: the lobby is still showing the rooms it found.
+        val finishedSearch = roomStore.structure.value.takeIf { it.discoveryCompleted }
         // Stop every execution context before tearing state down. The actor must not be able to
         // run a turn against a half-cleared session.
         transportIntents.close()
@@ -5814,6 +5816,11 @@ class RoomRuntime(
                     errorMessage = failure.errorMessage,
                     issue = failure.issue,
                 )
+            }
+        }
+        finishedSearch?.let { search ->
+            roomStore.updateStructure { state ->
+                state.copy(discoveredRooms = search.discoveredRooms, discoveryCompleted = true)
             }
         }
         hotspot.stop()
