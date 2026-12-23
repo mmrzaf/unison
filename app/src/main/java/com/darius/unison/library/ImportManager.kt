@@ -264,8 +264,8 @@ class ImportManager(
             val orderedTracks =
                 resolved.sortedBy(M3uResolvedEntry::entryIndex).map { it.track.trackId }
             val playlistName =
-                uri.lastPathSegment
-                    ?.substringAfterLast('/')
+                (trackRepository.queryDisplayName(context.contentResolver, uri)
+                        ?: uri.lastPathSegment?.substringAfterLast('/'))
                     ?.substringBeforeLast('.')
                     ?.trim()
                     ?.takeIf(String::isNotEmpty) ?: "Imported playlist"

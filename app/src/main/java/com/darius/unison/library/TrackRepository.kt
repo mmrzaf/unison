@@ -404,6 +404,7 @@ internal constructor(
                         // The duplicate import created an unreferenced managed copy; discard it.
                         fileStore.requestDelete(normalized.trackId)
                     }
+                    keepIfRequested(normalized.trackId, retentionPolicy)
                     return@withTrack false
                 }
             }
@@ -478,7 +479,8 @@ internal constructor(
      * Imports audio into Unison. Eligible local documents picked by the user become linked sources;
      * share-intent audio, cloud/virtual documents and non-persistable documents are copied into
      * app-owned storage. There is never a source fallback chain or copy-on-read. Duplicate track
-     * ids keep their existing valid source and are reported as skipped.
+     * ids keep their existing valid source and are reported as skipped, but adding a temporary song
+     * to the library still keeps it.
      */
     suspend fun importUri(
         uri: Uri,
@@ -550,6 +552,7 @@ internal constructor(
                                     existing.sourceType == TRACK_SOURCE_LINKED &&
                                     isStoredSourceValid(existing, descriptor.sizeBytes)
                             ) {
+                                keepIfRequested(descriptor.trackId, retentionPolicy)
                                 return@withContext ImportedTrack(
                                     descriptor,
                                     created = false,
@@ -620,6 +623,10 @@ internal constructor(
                 result.lease.close()
             }
         }
+
+    private suspend fun keepIfRequested(trackId: TrackId, requested: RetentionPolicy) {
+        if (requested == RetentionPolicy.KEEP_IN_LIBRARY) keep(trackId)
+    }
 
     suspend fun keep(trackId: TrackId) {
         keepMany(listOf(trackId))
@@ -717,16 +724,21 @@ internal constructor(
         }
     }
 
+    /**
+     * Returns the verified managed file, or retracts a published source whose bytes are gone. A
+     * track that was never published here is only absent: the room probes those constantly, and
+     * their partial download must survive so an interrupted transfer can resume.
+     */
     private suspend fun verifiedManagedFile(trackId: TrackId, expectedSize: Long?): File? =
         sourceMutations.withTrack(trackId) {
             val file = fileStore.finalFile(trackId)
             if (fileStore.hasVerified(trackId, expectedSize)) return@withTrack file
-            val managedSourceId = "managed:${trackId.value}"
             var deleteManagedBytes = false
             database.withTransaction {
                 val trackSourceDao = database.trackSourceDao()
-
-                trackSourceDao.get(managedSourceId)?.let { source -> trackSourceDao.delete(source) }
+                val published =
+                    trackSourceDao.get("managed:${trackId.value}") ?: return@withTransaction
+                trackSourceDao.delete(published)
                 deleteManagedBytes = trackSourceDao.countForTrack(trackId.value) == 0
                 if (deleteManagedBytes) database.trackDao().delete(trackId.value)
             }
@@ -1103,7 +1115,8 @@ internal constructor(
         require(looksLikeAudio) { "The selected file is not recognized as audio" }
     }
 
-    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? =
+    /** The document's user-visible file name; provider URIs often end in an opaque id instead. */
+    internal fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? =
         runCatching {
                 resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     cursor ->

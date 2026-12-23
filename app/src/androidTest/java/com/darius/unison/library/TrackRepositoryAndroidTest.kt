@@ -98,6 +98,22 @@ class TrackRepositoryAndroidTest {
     }
 
     @Test
+    fun addingATemporarySongToTheLibraryKeepsIt() = runBlocking {
+        val repository = repositoryWithAvailableBytes(128L * 1024L * 1024L)
+        val uri = TestAudioContentProvider.uri("temporary-then-kept")
+        val received = repository.importUriWithStatus(uri, RetentionPolicy.TEMPORARY_24_HOURS)
+        val sourceDao = database.trackSourceDao()
+        assertNotNull(sourceDao.getForTrack(received.descriptor.trackId.value).single().expiresAt)
+
+        val added = repository.importUriWithStatus(uri, RetentionPolicy.KEEP_IN_LIBRARY)
+
+        assertFalse(added.created)
+        val source = sourceDao.getForTrack(received.descriptor.trackId.value).single()
+        assertEquals(RetentionPolicy.KEEP_IN_LIBRARY.name, source.retentionPolicy)
+        assertNull(source.expiresAt)
+    }
+
+    @Test
     fun underreportedProviderCannotCrossStorageBudgetOrPublishPartialState() = runBlocking {
         val repository = repositoryWithAvailableBytes(MIN_FREE_SPACE_BYTES_FOR_TEST + 4_096L)
         val uri = TestAudioContentProvider.uri("underreported")
@@ -121,6 +137,34 @@ class TrackRepositoryAndroidTest {
 
         assertEquals(TestAudioContentProvider.PAYLOAD_SIZE.toLong(), descriptor.sizeBytes)
         assertTrue(fileStore.hasVerified(descriptor.trackId, descriptor.sizeBytes))
+    }
+
+    @Test
+    fun probingAnUnpublishedTrackKeepsItsResumablePartial() = runBlocking {
+        val repository = repositoryWithAvailableBytes(128L * 1024L * 1024L)
+        val payload = TestAudioContentProvider.payload("interrupted")
+        val trackId = TrackId(sha256(payload))
+        val received = payload.size / 2
+        val partial = fileStore.partialFile(trackId)
+        partial.writeBytes(payload.copyOf(received))
+
+        assertFalse(repository.hasVerifiedSource(trackId))
+        assertNull(repository.requirePlaybackSource(trackId))
+
+        assertEquals("the transfer can resume", received.toLong(), partial.length())
+        assertFalse("no deletion was requested", fileStore.isDeletePending(trackId))
+    }
+
+    @Test
+    fun aPublishedSourceWhoseBytesAreGoneIsRetracted() = runBlocking {
+        val repository = repositoryWithAvailableBytes(128L * 1024L * 1024L)
+        val descriptor = repository.importUri(TestAudioContentProvider.uri("lost-bytes"))
+        assertTrue(fileStore.finalFile(descriptor.trackId).delete())
+
+        assertFalse(repository.hasVerifiedSource(descriptor.trackId))
+
+        assertNull(database.trackDao().get(descriptor.trackId.value))
+        assertEquals(0, database.trackSourceDao().countForTrack(descriptor.trackId.value))
     }
 
     @Test
