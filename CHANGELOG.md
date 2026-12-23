@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
+
+A stabilization release. The library, playlists and audio from 1.3.0 are kept.
 
 ### Library
 
@@ -48,6 +50,10 @@
 - A linked song whose file is gone says so instead of cutting the message off.
 - Each row in a selection list is one checkbox for screen readers.
 - Android 11 phones get a complete color scheme instead of Material's purple defaults.
+
+### Compatibility
+
+- Wire protocol and local data format are unchanged from 1.3.0.
 
 ## 1.3.0
 
