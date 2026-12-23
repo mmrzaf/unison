@@ -1,7 +1,6 @@
 package com.darius.unison.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
@@ -33,6 +35,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -47,14 +50,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.paging.compose.LazyPagingItems
 import com.darius.unison.library.PlaylistDetail
 import com.darius.unison.model.TrackDescriptor
@@ -74,6 +76,7 @@ internal fun PlaylistDetailScreen(
     onAddTracks: (List<TrackId>) -> Unit,
     onAddTracksToPlaylists: (Set<String>, List<TrackId>, String?) -> Unit,
     onSelectAll: (String, (Set<TrackId>) -> Unit) -> Unit,
+    onChooseFiles: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -158,7 +161,10 @@ internal fun PlaylistDetailScreen(
                                     "${selectedIndices.size} selected",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f).padding(start = 6.dp),
+                                    modifier =
+                                        Modifier.weight(1f)
+                                            .wrapContentWidth(Alignment.Start)
+                                            .padding(start = 6.dp),
                                 )
                                 TextButton(
                                     onClick = {
@@ -293,11 +299,6 @@ internal fun PlaylistDetailScreen(
                 title = "Empty playlist",
                 text = "Add songs from your library and arrange them in the order you want.",
                 icon = Icons.Default.LibraryMusic,
-                actionLabel = "Add songs",
-                onAction = {
-                    onPickerQueryChange("")
-                    addSongs = true
-                },
             )
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
@@ -311,19 +312,12 @@ internal fun PlaylistDetailScreen(
                         track = track,
                         selected = index in selectedIndices,
                         selecting = selectingPlaylist,
-                        reordering = reordering,
-                        draggedIndex = drag.draggedIndex,
-                        dragTargetIndex = drag.targetIndex,
-                        dragOffsetPx = if (drag.draggedIndex == index) drag.offsetPx else 0f,
+                        drag = drag.takeIf { reordering },
                         onToggleSelected = {
                             selectedIndices =
                                 if (index in selectedIndices) selectedIndices - index
                                 else selectedIndices + index
                         },
-                        onDragStart = { drag.start(index) },
-                        onDragDelta = drag::update,
-                        onDragCancel = drag::reset,
-                        onDragEnd = { drag.finish()?.let { target -> onMoveTrack(index, target) } },
                         onMove = { onMoveTrack(index, it) },
                         onRemove = { onRemoveTracks(listOf(index)) },
                     )
@@ -370,6 +364,11 @@ internal fun PlaylistDetailScreen(
             query = pickerQuery,
             onQueryChange = onPickerQueryChange,
             onSelectAll = onSelectAll,
+            onChooseFiles = {
+                onPickerQueryChange("")
+                addSongs = false
+                onChooseFiles()
+            },
             onDismiss = {
                 onPickerQueryChange("")
                 addSongs = false
@@ -427,49 +426,20 @@ private fun PlaylistTrackRow(
     track: TrackDescriptor,
     selected: Boolean,
     selecting: Boolean,
-    reordering: Boolean,
-    draggedIndex: Int?,
-    dragTargetIndex: Int?,
-    dragOffsetPx: Float,
+    /** Present while the playlist order is being edited. */
+    drag: DragReorderState?,
     onToggleSelected: () -> Unit,
-    onDragStart: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragCancel: () -> Unit,
-    onDragEnd: () -> Unit,
     onMove: (Int) -> Unit,
     onRemove: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val dragged = draggedIndex
-    val target = dragTargetIndex
-    val dragActive = dragged != null && target != null
-    val rowHeightPx = if (dragActive) with(LocalDensity.current) { 64.dp.toPx() } else 0f
-    val displacedOffsetPx =
-        if (dragged == null || target == null || dragged == index) {
-            0f
-        } else {
-            when {
-                dragged < target && index in (dragged + 1)..target -> -rowHeightPx
-                dragged > target && index in target until dragged -> rowHeightPx
-                else -> 0f
-            }
-        }
-    val dragModifier =
-        if (dragActive && (dragged == index || displacedOffsetPx != 0f)) {
-            Modifier.zIndex(if (dragged == index) 1f else 0f).graphicsLayer {
-                translationY = if (dragged == index) dragOffsetPx else displacedOffsetPx
-                shadowElevation = if (dragged == index && dragOffsetPx != 0f) 8.dp.toPx() else 0f
-            }
-        } else {
-            Modifier
-        }
-
     ListItem(
         modifier =
             Modifier.padding(horizontal = 8.dp)
-                .then(dragModifier)
+                .dragReorderItem(drag, index, MaterialTheme.shapes.medium)
+                .clip(MaterialTheme.shapes.medium)
                 .semantics {
-                    if (reordering) {
+                    if (drag != null) {
                         customActions = buildList {
                             if (index > 0) {
                                 add(
@@ -490,7 +460,25 @@ private fun PlaylistTrackRow(
                         }
                     }
                 }
-                .then(if (selecting) Modifier.clickable(onClick = onToggleSelected) else Modifier),
+                .then(
+                    if (selecting) {
+                        Modifier.toggleable(
+                            selected,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggleSelected() },
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
+        colors =
+            if (drag?.draggedIndex == index) {
+                ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                )
+            } else {
+                ListItemDefaults.colors()
+            },
         headlineContent = {
             Text(track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
@@ -500,28 +488,26 @@ private fun PlaylistTrackRow(
                         track.artist?.takeIf(String::isNotBlank),
                         formatTrackDuration(track.durationMs),
                     )
-                    .joinToString(" • "),
+                    .joinToString(" · "),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         },
         leadingContent = {
             if (selecting) {
-                Checkbox(checked = selected, onCheckedChange = { onToggleSelected() })
+                Checkbox(checked = selected, onCheckedChange = null)
             } else {
-                Text("${index + 1}", style = MaterialTheme.typography.labelLarge)
+                // One width for every number keeps the titles in a straight column.
+                Text(
+                    "${index + 1}",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.widthIn(min = 24.dp),
+                )
             }
         },
         trailingContent = {
             when {
-                reordering ->
-                    DragHandleIcon(
-                        size = 48.dp,
-                        onDragStart = onDragStart,
-                        onDragDelta = onDragDelta,
-                        onDragCancel = onDragCancel,
-                        onDragEnd = onDragEnd,
-                    )
+                drag != null -> DragHandleIcon(drag, index, onMove)
                 !selecting ->
                     Box {
                         IconButton(onClick = { menu = true }) {

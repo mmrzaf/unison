@@ -4,10 +4,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -22,24 +25,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.darius.unison.library.LibrarySort
 import com.darius.unison.model.RepeatMode
 import java.util.Locale
 
-private val SAFE_FILE_NAME_CHARS = Regex("[^a-z0-9._-]+")
+private val SAFE_FILE_NAME_CHARS = Regex("[^\\p{L}\\p{M}\\p{N}\u200C._-]+")
 
 @Composable
 internal fun OperationBanner(
     progress: ImportProgress?,
     onCancel: (() -> Unit)?,
-    modifier: Modifier = Modifier,
+    windowInsets: WindowInsets,
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 2.dp,
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .windowInsetsPadding(windowInsets)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     progress?.let {
@@ -49,7 +55,7 @@ internal fun OperationBanner(
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).wrapContentWidth(Alignment.Start),
                 )
                 if (onCancel != null) {
                     TextButton(
@@ -128,14 +134,7 @@ internal fun RepeatMode.next(): RepeatMode =
         RepeatMode.ONE -> RepeatMode.OFF
     }
 
-internal fun LibrarySort.displayName(): String =
-    when (this) {
-        LibrarySort.RECENT -> "Recently added"
-        LibrarySort.TITLE -> "Title"
-        LibrarySort.ARTIST -> "Artist"
-        LibrarySort.ALBUM -> "Album"
-    }
-
+/** The interface is English, so numbers keep Latin digits whatever the phone's language. */
 internal fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
     val total = ms / 1000
@@ -143,9 +142,9 @@ internal fun formatDuration(ms: Long): String {
     val minutes = (total % 3600) / 60
     val seconds = total % 60
     return if (hours > 0) {
-        "%d:%02d:%02d".format(Locale.getDefault(), hours, minutes, seconds)
+        "%d:%02d:%02d".format(Locale.ROOT, hours, minutes, seconds)
     } else {
-        "%d:%02d".format(Locale.getDefault(), minutes, seconds)
+        "%d:%02d".format(Locale.ROOT, minutes, seconds)
     }
 }
 
@@ -154,16 +153,22 @@ internal fun formatTrackDuration(ms: Long): String = if (ms <= 0L) "—:—" els
 
 internal fun formatBytes(bytes: Long): String =
     when {
-        bytes >= 1_000_000_000 -> "%.1f GB".format(Locale.getDefault(), bytes / 1_000_000_000.0)
-        bytes >= 1_000_000 -> "%.1f MB".format(Locale.getDefault(), bytes / 1_000_000.0)
-        bytes >= 1_000 -> "%.1f KB".format(Locale.getDefault(), bytes / 1_000.0)
+        bytes >= 1_000_000_000 -> "%.1f GB".format(Locale.ROOT, bytes / 1_000_000_000.0)
+        bytes >= 1_000_000 -> "%.1f MB".format(Locale.ROOT, bytes / 1_000_000.0)
+        bytes >= 1_000 -> "%.1f KB".format(Locale.ROOT, bytes / 1_000.0)
         else -> "$bytes B"
     }
 
-internal fun String.safeFileName(): String =
-    lowercase(Locale.ROOT).replace(SAFE_FILE_NAME_CHARS, "-").trim('-').ifBlank {
-        "unison-playlist"
-    }
+/**
+ * The first [maxLength] digits typed, as ASCII. Keyboards in other scripts emit their own digits,
+ * which a room code or a number must accept as the same value.
+ */
+internal fun String.asciiDigits(maxLength: Int): String =
+    mapNotNull(Char::digitToIntOrNull).take(maxLength).joinToString("")
+
+/** Keeps letters and digits of every script; only separators and punctuation collapse. */
+internal fun String.safeFileName(fallback: String): String =
+    lowercase(Locale.ROOT).replace(SAFE_FILE_NAME_CHARS, "-").trim('-', '.').ifBlank { fallback }
 
 internal val M3U_TYPES =
     arrayOf(

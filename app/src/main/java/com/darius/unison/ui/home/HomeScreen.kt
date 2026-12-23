@@ -1,6 +1,5 @@
 package com.darius.unison.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,12 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Groups
@@ -56,7 +57,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,7 +74,7 @@ import com.darius.unison.model.RoomLifecycleState
 import com.darius.unison.model.TrackId
 
 /** Out-of-room surface: rooms first, then a playlist-only music shelf. */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(
     state: MainUiState,
@@ -117,139 +121,143 @@ internal fun HomeScreen(
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        stickyHeader(key = "app-bar") {
-            ScreenTopBar(title = "Unison") {
-                IconButton(onClick = { settingsOpen = true }) {
-                    Icon(Icons.Default.Settings, "Settings")
-                }
+    Column(Modifier.fillMaxSize()) {
+        ScreenTopBar(title = "Unison") {
+            IconButton(onClick = { settingsOpen = true }) {
+                Icon(Icons.Default.Settings, "Settings")
             }
         }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(key = "room-shelf-title") {
+                SectionHeader(
+                    title = "Listen together",
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
 
-        item(key = "room-shelf-title") {
-            SectionHeader(
-                title = "Listen together",
-                subtitle = "Start a synchronized room or join someone nearby.",
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-
-        state.room.issue?.let { issue ->
-            item(key = "room-issue:${issue.deduplicationKey}") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PersistentRoomIssueCard(
-                        issue = issue,
-                        transportStatus = state.room.transportStatus,
-                        onDismiss = { onDismissRoomIssue(issue.message) },
-                        onRetryTransport = null,
-                        onChooseFiles = onChooseFiles,
-                        onLeaveRoom = null,
-                    )
-                    if (
-                        issue.code == RoomIssueCode.LOCAL_NETWORK_UNAVAILABLE &&
-                            state.room.hotspot == null
-                    ) {
-                        FilledTonalButton(onClick = onCreateOfflineNetwork) {
-                            Icon(Icons.Default.WifiTethering, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Create local connection")
+            state.room.issue?.let { issue ->
+                item(key = "room-issue:${issue.deduplicationKey}") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PersistentRoomIssueCard(
+                            issue = issue,
+                            transportStatus = state.room.transportStatus,
+                            onDismiss = { onDismissRoomIssue(issue.message) },
+                            onRetryTransport = null,
+                            onChooseFiles = onChooseFiles,
+                            onLeaveRoom = null,
+                        )
+                        if (
+                            issue.code == RoomIssueCode.LOCAL_NETWORK_UNAVAILABLE &&
+                                state.room.hotspot == null
+                        ) {
+                            FilledTonalButton(onClick = onCreateOfflineNetwork) {
+                                Icon(Icons.Default.WifiTethering, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Create local connection")
+                            }
                         }
                     }
                 }
             }
-        }
 
-        item(key = "create-room") {
-            Surface(
-                modifier =
-                    Modifier.fillMaxWidth().clickable(enabled = !connecting, role = Role.Button) {
-                        createRoomOpen = true
-                    },
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            item(key = "create-room") {
+                Surface(
+                    onClick = { createRoomOpen = true },
+                    enabled = !connecting,
+                    modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
-                    TonalIcon(Icons.Default.Groups, null)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            "Create a room",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "Play music together on nearby phones.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Icon(Icons.Default.ChevronRight, contentDescription = null)
-                }
-            }
-        }
-
-        item(key = "nearby-title") {
-            SectionHeader(
-                title = "Nearby",
-                subtitle =
-                    if (!connecting && state.room.discoveredRooms.isEmpty()) {
-                        if (state.room.lifecycle == RoomLifecycleState.DISCOVERING) {
-                            "Looking for rooms…"
-                        } else {
-                            "No rooms found"
-                        }
-                    } else {
-                        null
-                    },
-                action = {
-                    if (state.room.lifecycle == RoomLifecycleState.DISCOVERING) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        IconButton(onClick = onStartDiscovery, enabled = !connecting) {
-                            Icon(Icons.Default.Refresh, "Refresh nearby rooms")
-                        }
-                    }
-                },
-            )
-        }
-
-        if (connecting) {
-            item(key = "connecting") {
-                Card(Modifier.fillMaxWidth()) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth().padding(18.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Joining room…", modifier = Modifier.weight(1f))
-                        TextButton(onClick = onCancelConnection) { Text("Cancel") }
+                        TonalIcon(
+                            Icons.Default.Groups,
+                            null,
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "Create a room",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "Play the same music in sync.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                        )
                     }
                 }
             }
-        } else if (state.room.discoveredRooms.isEmpty()) {
-            // The empty discovery state is summarized in the Nearby header to keep Home compact.
-        } else {
-            items(state.room.discoveredRooms, key = { "room:${it.roomId}" }) { room ->
-                ListItem(
-                    headlineContent = {
-                        Text(
-                            room.roomName,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+
+            item(key = "nearby-title") {
+                SectionHeader(
+                    title = "Nearby",
+                    subtitle =
+                        if (!connecting && state.room.discoveredRooms.isEmpty()) {
+                            if (state.room.lifecycle == RoomLifecycleState.DISCOVERING) {
+                                "Looking for rooms…"
+                            } else if (state.room.discoveryCompleted) {
+                                "No rooms found. Both phones need the same Wi-Fi."
+                            } else {
+                                "Refresh to look for rooms."
+                            }
+                        } else {
+                            null
+                        },
+                    action = {
+                        if (state.room.lifecycle == RoomLifecycleState.DISCOVERING) {
+                            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            }
+                        } else {
+                            IconButton(onClick = onStartDiscovery, enabled = !connecting) {
+                                Icon(Icons.Default.Refresh, "Refresh nearby rooms")
+                            }
+                        }
                     },
-                    leadingContent = { Icon(Icons.Default.Groups, null) },
-                    trailingContent = {
+                )
+            }
+
+            if (connecting) {
+                item(key = "connecting") {
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(
+                                "Joining room…",
+                                modifier = Modifier.weight(1f).wrapContentWidth(Alignment.Start),
+                            )
+                            TextButton(onClick = onCancelConnection) { Text("Cancel") }
+                        }
+                    }
+                }
+            } else if (state.room.discoveredRooms.isEmpty()) {
+                // The Nearby header already says so, which keeps Home compact.
+            } else {
+                items(state.room.discoveredRooms, key = { "room:${it.roomId}" }) { room ->
+                    ShelfRow(name = room.roomName, icon = Icons.Default.Groups) {
                         FilledTonalButton(
                             onClick = {
                                 joiningRoom = room
@@ -258,125 +266,108 @@ internal fun HomeScreen(
                         ) {
                             Text("Join")
                         }
-                    },
-                )
-            }
-        }
-
-        state.room.hotspot?.let { hotspot ->
-            item(key = "active-local-network") {
-                Card(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Default.WifiTethering,
-                            null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Local connection active", fontWeight = FontWeight.SemiBold)
-                            Text(hotspot.ssid, style = MaterialTheme.typography.bodySmall)
-                        }
-                        TextButton(onClick = onStopOfflineNetwork) { Text("Stop") }
                     }
                 }
             }
-        }
 
-        item(key = "music-divider") {
-            SectionHeader(
-                title = "Your music",
-                subtitle =
-                    "${state.libraryTotalCount} ${if (state.libraryTotalCount == 1) "song" else "songs"}",
-                modifier = Modifier.padding(top = 8.dp),
-                action = {
-                    TextButton(onClick = onChooseFiles) {
-                        Icon(Icons.Default.Add, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add music")
-                    }
-                    Box {
-                        IconButton(onClick = { musicMenuOpen = true }) {
-                            Icon(Icons.Default.MoreVert, "More music actions")
+            state.room.hotspot?.let { hotspot ->
+                item(key = "active-local-network") {
+                    LocalNetworkCard(hotspot, onStop = onStopOfflineNetwork)
+                }
+            }
+
+            item(key = "music-divider") {
+                SectionHeader(
+                    title = "Your music",
+                    modifier = Modifier.padding(top = 8.dp),
+                    action = {
+                        TextButton(onClick = onChooseFiles) {
+                            Icon(Icons.Default.Add, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add music")
                         }
-                        DropdownMenu(
-                            expanded = musicMenuOpen,
-                            onDismissRequest = { musicMenuOpen = false },
+                        Box {
+                            IconButton(onClick = { musicMenuOpen = true }) {
+                                Icon(Icons.Default.MoreVert, "More music actions")
+                            }
+                            DropdownMenu(
+                                expanded = musicMenuOpen,
+                                onDismissRequest = { musicMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Import playlist") },
+                                    leadingIcon = { Icon(Icons.Default.UploadFile, null) },
+                                    onClick = {
+                                        musicMenuOpen = false
+                                        onImportM3u()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import folder") },
+                                    leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                                    onClick = {
+                                        musicMenuOpen = false
+                                        onImportFolder()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("New playlist") },
+                                    leadingIcon = { Icon(Icons.Default.Add, null) },
+                                    onClick = {
+                                        musicMenuOpen = false
+                                        playlistName = ""
+                                        createPlaylistOpen = true
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+
+            item(key = "all-music") {
+                PlaylistShelfRow(
+                    name = "All Music",
+                    icon = Icons.Default.LibraryMusic,
+                    count = state.libraryTotalCount,
+                    onClick = onOpenAllMusic,
+                )
+            }
+
+            items(state.playlists, key = { "playlist:${it.playlistId}" }) { playlist ->
+                PlaylistShelfRow(
+                    name = playlist.name,
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    count = playlist.trackCount,
+                    onClick = { onOpenPlaylist(playlist.playlistId) },
+                )
+            }
+
+            if (state.playlists.isEmpty()) {
+                item(key = "playlist-empty") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Import playlist") },
-                                leadingIcon = { Icon(Icons.Default.UploadFile, null) },
-                                onClick = {
-                                    musicMenuOpen = false
-                                    onImportM3u()
-                                },
+                            Text(
+                                "Create a playlist to organize music for later.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
                             )
-                            DropdownMenuItem(
-                                text = { Text("Import folder") },
-                                leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                            TextButton(
                                 onClick = {
-                                    musicMenuOpen = false
-                                    onImportFolder()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("New playlist") },
-                                leadingIcon = { Icon(Icons.Default.Add, null) },
-                                onClick = {
-                                    musicMenuOpen = false
                                     playlistName = ""
                                     createPlaylistOpen = true
-                                },
-                            )
-                        }
-                    }
-                },
-            )
-        }
-
-        item(key = "all-music") {
-            PlaylistShelfRow(
-                name = "All Music",
-                count = state.libraryTotalCount,
-                onClick = onOpenAllMusic,
-            )
-        }
-
-        items(state.playlists, key = { "playlist:${it.playlistId}" }) { playlist ->
-            PlaylistShelfRow(
-                name = playlist.name,
-                count = playlist.trackCount,
-                onClick = { onOpenPlaylist(playlist.playlistId) },
-            )
-        }
-
-        if (state.playlists.isEmpty()) {
-            item(key = "playlist-empty") {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Create a playlist to organize music for later.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = {
-                                playlistName = ""
-                                createPlaylistOpen = true
+                                }
+                            ) {
+                                Text("New playlist")
                             }
-                        ) {
-                            Text("New playlist")
                         }
                     }
                 }
@@ -393,6 +384,7 @@ internal fun HomeScreen(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
             ListItem(
+                colors = sheetRowColors(),
                 headlineContent = { Text("Your name") },
                 supportingContent = {
                     Text(state.room.localIdentity?.displayName ?: DEFAULT_DISPLAY_NAME)
@@ -405,6 +397,7 @@ internal fun HomeScreen(
                     },
             )
             ListItem(
+                colors = sheetRowColors(),
                 headlineContent = { Text("Storage") },
                 supportingContent = { Text(formatBytes(state.storageSummary.totalBytes)) },
                 leadingContent = { Icon(Icons.Default.Storage, null) },
@@ -415,6 +408,7 @@ internal fun HomeScreen(
                     },
             )
             ListItem(
+                colors = sheetRowColors(),
                 headlineContent = { Text("Connection help") },
                 leadingContent = { Icon(Icons.Default.WifiTethering, null) },
                 modifier =
@@ -424,6 +418,7 @@ internal fun HomeScreen(
                     },
             )
             ListItem(
+                colors = sheetRowColors(),
                 headlineContent = { Text("About Unison") },
                 leadingContent = { Icon(Icons.Default.Code, null) },
                 modifier =
@@ -475,7 +470,7 @@ internal fun HomeScreen(
             text = {
                 DialogTextField(
                     value = joinPin,
-                    onValueChange = { value -> joinPin = value.filter(Char::isDigit).take(4) },
+                    onValueChange = { value -> joinPin = value.asciiDigits(4) },
                     label = "4-digit room code",
                     canSubmit = joinPin.length == 4,
                     onSubmit = {
@@ -630,15 +625,36 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun PlaylistShelfRow(name: String, count: Int, onClick: () -> Unit) {
+private fun PlaylistShelfRow(name: String, icon: ImageVector, count: Int, onClick: () -> Unit) {
+    ShelfRow(
+        name = name,
+        icon = icon,
+        detail = "$count ${if (count == 1) "song" else "songs"}",
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** One Home row: a nearby room or a playlist. */
+@Composable
+private fun ShelfRow(
+    name: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+    trailing: @Composable () -> Unit,
+) {
     Row(
-        Modifier.fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TonalIcon(Icons.Default.LibraryMusic, null)
+        TonalIcon(icon, null)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 name,
@@ -646,12 +662,14 @@ private fun PlaylistShelfRow(name: String, count: Int, onClick: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                "$count ${if (count == 1) "song" else "songs"}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            detail?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        trailing()
     }
 }

@@ -60,7 +60,7 @@ class RoomQueueUiPolicyTest {
             )
 
         assertEquals(RoomQueueUiPolicy.TapAction.NONE, presentation.tapAction)
-        assertEquals("Syncing · 42%", presentation.detail)
+        assertEquals("Preparing · 42%", presentation.detail)
     }
 
     @Test
@@ -117,7 +117,7 @@ class RoomQueueUiPolicyTest {
                     ),
             )
 
-        assertEquals("5 songs · 1 syncing", summary)
+        assertEquals("5 songs · 1 preparing", summary)
     }
 
     @Test
@@ -160,9 +160,8 @@ class RoomQueueUiPolicyTest {
     }
 
     @Test
-    fun emptyQueueHidesToolbar() {
-        assertEquals(false, RoomQueueUiPolicy.showQueueToolbar(0))
-        assertEquals(true, RoomQueueUiPolicy.showQueueToolbar(1))
+    fun emptyQueueHasNothingToSearch() {
+        assertEquals(false, RoomQueueUiPolicy.showQueueSearchField(0, "", true))
     }
 
     @Test

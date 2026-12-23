@@ -7,7 +7,6 @@ import com.darius.unison.library.M3uCodec
 import com.darius.unison.library.M3uEntry
 import com.darius.unison.library.PlaylistDetail
 import com.darius.unison.model.TrackId
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,7 +28,10 @@ internal class PlaylistActions(
 
     fun create(name: String, trackIds: List<TrackId>) {
         scope.launch {
-            withBusyOperation { userResult { container.playlistRepository.create(name, trackIds) } }
+            activeOperationCount
+                .withBusyOperation {
+                    userResult { container.playlistRepository.create(name, trackIds) }
+                }
                 .onSuccess { message.value = "Playlist created" }
                 .onFailure { message.value = "Could not create playlist" }
         }
@@ -37,7 +39,8 @@ internal class PlaylistActions(
 
     fun open(playlistId: String) {
         scope.launch {
-            withBusyOperation { userResult { container.playlistRepository.get(playlistId) } }
+            activeOperationCount
+                .withBusyOperation { userResult { container.playlistRepository.get(playlistId) } }
                 .onSuccess { playlist ->
                     _selectedPlaylist.value = playlist
                     if (playlist == null) message.value = "This playlist is no longer available"
@@ -57,17 +60,6 @@ internal class PlaylistActions(
                     refreshSelected(playlistId)
                 }
                 .onFailure { message.value = "Could not rename playlist" }
-        }
-    }
-
-    fun replaceTracks(playlistId: String, trackIds: List<TrackId>) {
-        scope.launch {
-            userResult {
-                    container.playlistRepository.replaceTracks(playlistId, trackIds)
-                    refreshSelected(playlistId)
-                }
-                .onSuccess { message.value = "Playlist updated" }
-                .onFailure { message.value = "Could not update playlist" }
         }
     }
 
@@ -186,25 +178,6 @@ internal class PlaylistActions(
         }
     }
 
-    fun addToRoom(playlistId: String) {
-        scope.launch {
-            withBusyOperation { userResult { container.playlistRepository.get(playlistId) } }
-                .onSuccess { detail ->
-                    when {
-                        detail == null -> message.value = "This playlist is no longer available"
-                        detail.tracks.isEmpty() -> message.value = "This playlist is empty"
-                        else ->
-                            queueSelection.request(
-                                title = "Add ${detail.name} to room",
-                                trackIds = detail.tracks.map { it.trackId },
-                                insertAfterCurrent = false,
-                            )
-                    }
-                }
-                .onFailure { message.value = "Could not open playlist" }
-        }
-    }
-
     fun addSelectionToRoom(
         includeAllMusic: Boolean,
         playlistIds: List<String>,
@@ -217,7 +190,8 @@ internal class PlaylistActions(
         }
         val availableSlots = availableQueueSlots() ?: return
         scope.launch {
-            withBusyOperation {
+            activeOperationCount
+                .withBusyOperation {
                     userResult {
                         val allMusicTracks =
                             if (includeAllMusic) {
@@ -249,7 +223,8 @@ internal class PlaylistActions(
 
     fun export(playlistId: String, destination: Uri) {
         scope.launch {
-            withBusyOperation {
+            activeOperationCount
+                .withBusyOperation {
                     userResult {
                         val detail =
                             container.playlistRepository.get(playlistId)
@@ -263,7 +238,7 @@ internal class PlaylistActions(
                                         // original filename relative to the exported playlist.
                                         reference =
                                             track.originalFileName?.takeIf(String::isNotBlank)
-                                                ?: "${track.displayTitle.safeFileName().ifBlank { "track" }}.audio",
+                                                ?: "${track.displayTitle.safeFileName("track")}.audio",
                                         durationSeconds =
                                             track.durationMs.takeIf { it > 0 }?.div(1000),
                                         displayTitle =
@@ -288,22 +263,4 @@ internal class PlaylistActions(
             _selectedPlaylist.value = container.playlistRepository.get(playlistId)
         }
     }
-
-    private suspend fun <T> withBusyOperation(block: suspend () -> T): T {
-        activeOperationCount.update { it + 1 }
-        return try {
-            block()
-        } finally {
-            activeOperationCount.update { (it - 1).coerceAtLeast(0) }
-        }
-    }
-
-    private suspend fun <T> userResult(block: suspend () -> T): Result<T> =
-        try {
-            Result.success(block())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
 }

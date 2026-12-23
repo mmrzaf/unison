@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.darius.unison.model.HotspotInfo
 import com.darius.unison.model.MemberRuntimeState
 import com.darius.unison.model.MemberSnapshot
 import com.darius.unison.model.PeerId
@@ -38,6 +39,7 @@ internal fun RoomListenersSheet(
     localPeerId: PeerId?,
     isCoordinator: Boolean,
     lifecycle: RoomLifecycleState,
+    hotspot: HotspotInfo?,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -55,8 +57,11 @@ internal fun RoomListenersSheet(
                     if (members.size == 1) "1 person in this room"
                     else "${members.size} people in this room",
                 onClose = onDismiss,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
+            hotspot?.let {
+                LocalNetworkCard(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
                 items(members, key = { it.peerId.value }) { member ->
                     val isLocal = member.peerId == localPeerId
@@ -73,6 +78,7 @@ internal fun RoomListenersSheet(
                             else -> "Listening"
                         }
                     ListItem(
+                        colors = sheetRowColors(),
                         headlineContent = { Text(member.displayName) },
                         supportingContent = { Text(status) },
                         leadingContent = { TonalIcon(Icons.Default.Person, null) },

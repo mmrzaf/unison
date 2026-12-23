@@ -21,10 +21,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.darius.unison.room.QueueDragPolicy
 import kotlin.math.abs
 
@@ -51,6 +54,8 @@ internal constructor(
     var offsetPx by mutableFloatStateOf(0f)
         private set
 
+    /** Height of the held row plus the list's spacing: how far its neighbours move aside. */
+    private var slotPx = 0f
     private var pointerCenterPx by mutableStateOf<Float?>(null)
     private var autoScrollPx by mutableFloatStateOf(0f)
 
@@ -60,6 +65,9 @@ internal constructor(
         draggedIndex = index
         targetIndex = index
         offsetPx = 0f
+        slotPx =
+            visibleItem?.let { (it.size + listState.layoutInfo.mainAxisItemSpacing).toFloat() }
+                ?: 0f
         pointerCenterPx = visibleItem?.let { it.offset + it.size / 2f }
         autoScrollPx = 0f
         recalculate()
@@ -77,6 +85,18 @@ internal constructor(
         offsetPx = 0f
         pointerCenterPx = null
         autoScrollPx = 0f
+    }
+
+    /** How far the row at [index] is drawn from its place, so the gap follows the finger. */
+    internal fun translationPx(index: Int): Float {
+        val held = draggedIndex ?: return 0f
+        val target = targetIndex ?: return 0f
+        return when (index) {
+            held -> offsetPx
+            in (held + 1)..target -> -slotPx
+            in target until held -> slotPx
+            else -> 0f
+        }
     }
 
     /** Ends the drag and returns the index the item was dropped on, or null if it did not move. */
@@ -161,31 +181,38 @@ fun rememberDragReorderState(
     return state
 }
 
-/** The long-press drag handle shared by every reorderable row. */
+/** Draws a row where the drag puts it. */
+internal fun Modifier.dragReorderItem(
+    state: DragReorderState?,
+    index: Int,
+    heldShape: Shape = RectangleShape,
+): Modifier {
+    val heldIndex = state?.draggedIndex ?: return this
+    val held = heldIndex == index
+    return zIndex(if (held) 1f else 0f).graphicsLayer {
+        translationY = state.translationPx(index)
+        shadowElevation = if (held) 8.dp.toPx() else 0f
+        shape = heldShape
+    }
+}
+
+/** The long-press drag handle shared by every reorderable row; [onMove] gets the dropped index. */
 @Composable
-fun DragHandleIcon(
-    size: Dp,
-    onDragStart: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragCancel: () -> Unit,
-    onDragEnd: () -> Unit,
-) {
-    val latestStart by rememberUpdatedState(onDragStart)
-    val latestDelta by rememberUpdatedState(onDragDelta)
-    val latestCancel by rememberUpdatedState(onDragCancel)
-    val latestEnd by rememberUpdatedState(onDragEnd)
+internal fun DragHandleIcon(state: DragReorderState, index: Int, onMove: (Int) -> Unit) {
+    val latestIndex by rememberUpdatedState(index)
+    val latestMove by rememberUpdatedState(onMove)
     Icon(
         Icons.Default.DragHandle,
         "Hold and drag to reorder",
         modifier =
-            Modifier.size(size).padding(10.dp).pointerInput(Unit) {
+            Modifier.size(48.dp).padding(10.dp).pointerInput(state) {
                 detectDragGesturesAfterLongPress(
-                    onDragStart = { latestStart() },
-                    onDragCancel = { latestCancel() },
-                    onDragEnd = { latestEnd() },
+                    onDragStart = { state.start(latestIndex) },
+                    onDragCancel = state::reset,
+                    onDragEnd = { state.finish()?.let(latestMove) },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        latestDelta(dragAmount.y)
+                        state.update(dragAmount.y)
                     },
                 )
             },
