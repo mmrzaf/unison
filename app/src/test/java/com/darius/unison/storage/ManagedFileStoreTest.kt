@@ -418,7 +418,8 @@ class ManagedFileStoreTest {
             // remains.
             val restartedStore = ManagedFileStore(root)
             assertTrue(restartedStore.isDeletePending(result.trackId))
-            assertEquals(1, restartedStore.cleanupPendingDeletes(maxFiles = 10))
+            assertEquals(setOf(result.trackId), restartedStore.pendingDeleteTrackIds())
+            assertTrue(restartedStore.cleanupPendingDelete(result.trackId, protected = false))
             assertFalse(restartedStore.finalFile(result.trackId).exists())
             assertFalse(restartedStore.isDeletePending(result.trackId))
 
@@ -444,13 +445,7 @@ class ManagedFileStoreTest {
             val guard = store.acquireLease(restored.trackId, ManagedFileLeaseReason.PLAYBACK)
             assertEquals(ManagedFileDeleteResult.DEFERRED, store.requestDelete(restored.trackId))
             val restarted = ManagedFileStore(root)
-            assertEquals(
-                1,
-                restarted.cleanupPendingDeletes(
-                    maxFiles = 10,
-                    protectedTrackIds = setOf(restored.trackId),
-                ),
-            )
+            assertTrue(restarted.cleanupPendingDelete(restored.trackId, protected = true))
             assertTrue(restarted.finalFile(restored.trackId).exists())
             assertFalse(restarted.isDeletePending(restored.trackId))
             guard.close()
