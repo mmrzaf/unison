@@ -208,13 +208,13 @@ class ControlConnection(
         return withTimeoutOrNull(GUARANTEED_SEND_TIMEOUT_MS) { ack.await() } ?: false
     }
 
+    /** Test seam for exercising queue arbitration without starting reader/writer jobs. */
+    internal suspend fun nextOutgoingForTest(): Envelope? = nextOutgoing()?.envelope
+
     /**
      * Drain ready high-priority queues before suspending. Canonical ordering is preserved because
      * every ordered envelope uses the same single-consumer [guaranteed] channel.
      */
-    /** Test seam for exercising queue arbitration without starting reader/writer jobs. */
-    internal suspend fun nextOutgoingForTest(): Envelope? = nextOutgoing()?.envelope
-
     private suspend fun nextOutgoing(): Outgoing? {
         guaranteed.tryReceive().getOrNull()?.let {
             return it
