@@ -39,6 +39,10 @@ internal class LibraryImportCoordinator(
     val pendingMusicImport = _pendingMusicImport.asStateFlow()
     private var importJob: Job? = null
 
+    /** A cancelled import still owns the progress display until its cleanup has finished. */
+    private val importRunning: Boolean
+        get() = importJob?.isCompleted == false
+
     fun importMusic(uris: List<Uri>, toRoom: Boolean) {
         val uniqueUris = uris.distinct()
         if (uniqueUris.isEmpty()) return
@@ -53,7 +57,7 @@ internal class LibraryImportCoordinator(
     }
 
     fun cancel() {
-        val job = importJob ?: return
+        val job = importJob?.takeIf(Job::isActive) ?: return
         _importProgress.update { current ->
             current?.copy(headline = "Cancelling…", detail = "Stopping folder and metadata work")
         }
@@ -62,7 +66,7 @@ internal class LibraryImportCoordinator(
     }
 
     fun importFolder(treeUri: Uri, toRoom: Boolean) {
-        if (importJob?.isActive == true) {
+        if (importRunning) {
             message.value = "Finish or cancel the current import first"
             return
         }
@@ -103,7 +107,6 @@ internal class LibraryImportCoordinator(
                 }
                 _importProgress.value = null
                 activeOperationCount.update { (it - 1).coerceAtLeast(0) }
-                importJob = null
             }
         }
     }
@@ -136,7 +139,8 @@ internal class LibraryImportCoordinator(
         val ambiguity = pending.ambiguous.firstOrNull { it.entryIndex == entryIndex } ?: return
         val selected = ambiguity.candidates.firstOrNull { it.trackId == trackId } ?: return
         scope.launch {
-            withBusyOperation {
+            activeOperationCount
+                .withBusyOperation {
                     userResult {
                         val resolved =
                             checkNotNull(
@@ -274,7 +278,7 @@ internal class LibraryImportCoordinator(
         manualSelections: Map<Int, TrackId>,
         allowLinked: Boolean = true,
     ) {
-        if (importJob?.isActive == true) {
+        if (importRunning) {
             message.value = "Finish or cancel the current import first"
             return
         }
@@ -338,7 +342,6 @@ internal class LibraryImportCoordinator(
             } finally {
                 _importProgress.value = null
                 activeOperationCount.update { (it - 1).coerceAtLeast(0) }
-                importJob = null
             }
         }
     }
@@ -385,7 +388,7 @@ internal class LibraryImportCoordinator(
             }
             return
         }
-        if (importJob?.isActive == true) {
+        if (importRunning) {
             message.value = "Finish or cancel the current import first"
             folderGrantUri?.let { grant ->
                 scope.launch { container.trackRepository.releaseGrantIfUnused(grant.toString()) }
@@ -513,7 +516,6 @@ internal class LibraryImportCoordinator(
                 }
                 _importProgress.value = null
                 activeOperationCount.update { (it - 1).coerceAtLeast(0) }
-                importJob = null
             }
         }
     }
@@ -589,14 +591,14 @@ internal class LibraryImportCoordinator(
                     buildString {
                         append("$documentsScanned documents scanned")
                         currentDirectory?.takeIf(String::isNotBlank)?.let {
-                            append(" • ").append(it.takeLast(80))
+                            append(" · ").append(it.takeLast(80))
                         }
-                        append(" • ").append(elapsedMs / 1_000L).append('s')
+                        append(" · ").append(elapsedMs / 1_000L).append('s')
                     }
                 LibraryImportStage.RESOLVING_ENTRIES,
                 LibraryImportStage.IMPORTING_AUDIO,
                 LibraryImportStage.FINALIZING ->
-                    "$tracksResolved matched • $unresolvedEntries missing • $ambiguousEntries ambiguous • ${elapsedMs / 1_000L}s"
+                    "$tracksResolved matched · $unresolvedEntries missing · $ambiguousEntries ambiguous · ${elapsedMs / 1_000L}s"
                 LibraryImportStage.READING_PLAYLIST -> null
             }
         return ImportProgress(
@@ -651,24 +653,6 @@ internal class LibraryImportCoordinator(
         }
         return (fromExtras + fromClip + listOfNotNull(data)).distinct()
     }
-
-    private suspend fun <T> withBusyOperation(block: suspend () -> T): T {
-        activeOperationCount.update { it + 1 }
-        return try {
-            block()
-        } finally {
-            activeOperationCount.update { (it - 1).coerceAtLeast(0) }
-        }
-    }
-
-    private suspend fun <T> userResult(block: suspend () -> T): Result<T> =
-        try {
-            Result.success(block())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
 
     private fun logImportFailure(
         eventName: String,
